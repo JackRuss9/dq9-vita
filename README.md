@@ -15,17 +15,18 @@ cd dqix-enhanced
 git checkout 65fe2b5b2693741044d84fe27a731dcd510936de
 git apply ../dq9-vita/patches/dqix-vita-v008.patch
 git apply ../dq9-vita/patches/dqix-vita-v009-fix.patch
+git apply ../dq9-vita/patches/dqix-vita-v010-textures.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-Install `build/dq9-vita-m4-v009.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m4-v010.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
 ## Controls
 
 - Left stick for directional game input.
-- D-pad Right + Square opens the display options.
+- D-pad Right + Square opens the display options, including optional 3D texture smoothing.
 - D-pad Left + Circle opens the experience and gold multipliers.
 - Start + Select exits.
 
