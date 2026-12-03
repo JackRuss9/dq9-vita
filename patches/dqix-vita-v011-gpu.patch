@@ -1,0 +1,1034 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -479,6 +479,13 @@
+ 
+ /* GL mode outputs (engine A): see gl_render.c */
+ int g_comp_gl;
++#ifdef __vita__
++#include "../vita/gpu.h"
++uint32_t g_vita_layers[2][VITA_LAYER_COUNT][VITA_DS_HEIGHT][VITA_DS_WIDTH];
++uint32_t g_vita_line_regs[2][VITA_DS_HEIGHT][VITA_LINE_REGS];
++int g_vita_layer_frame;
++int g_vita_engine_a_on_top, g_vita_lcd_on;
++#endif
+ /* HD text (text_hd.h) */
+ uint32_t g_tx_notext[2][256 * 192];
+ 
+@@ -566,6 +573,10 @@
+     if (eng == 0 && y == 0) g_comp_has3d = 0;                       /* set again below if the 3D layer shows */
+     if (y == 0) g_tx_n[eng] = 0;                                    /* HD text: the letters seen this frame */
+     if (eng == 0 && g_comp_gl) memset(&g_comp_info[y * 256 * 4], 0, 256 * 4);
++#ifdef __vita__
++    if (g_vita_layer_frame)
++        memset(g_vita_line_regs[eng][y], 0, sizeof g_vita_line_regs[eng][y]);
++#endif
+     uint16_t pow; memcpy(&pow, &g_io[0x304], 2);
+     uint16_t mb = R16(e, 0x6C);
+     int dmode = (disp >> 16) & 3;
+@@ -628,6 +639,52 @@
+     return c;
+ }
+ 
++#ifdef __vita__
++static void emit_gpu_layers(Engine* e, int eng, int y, const BgLine bg[4], const int bg_on[4],
++                            const ObjLine* obj, int obj_on, const uint8_t window[256],
++                            int bg_3d, uint32_t backdrop, uint16_t bldcnt,
++                            uint32_t eva, uint32_t evb, uint32_t evy, uint16_t mb) {
++    uint32_t* regs = g_vita_line_regs[eng][y];
++    uint32_t order = 0;
++    for (unsigned i = 0; i < 4; ++i) {
++        uint32_t* out = g_vita_layers[eng][i][y];
++        order |= (uint32_t)(4 - i + (3 - (R16(e, 0x08 + 2 * i) & 3)) * 5) << (i * 8);
++        if (!bg_on[i] || (i == 0 && bg_3d)) {
++            memset(out, 0, 256 * sizeof *out);
++            continue;
++        }
++        for (int x = 0; x < 256; ++x) {
++            uint32_t color = bg[i].col[x];
++            out[x] = color & PX_OPAQUE ? to6(color) | 0x01000000u : 0;
++        }
++    }
++
++    uint32_t* sprites = g_vita_layers[eng][4][y];
++    uint32_t* masks = g_vita_layers[eng][5][y];
++    if (obj_on) {
++        for (int x = 0; x < 256; ++x) {
++            uint32_t color = obj->col[x];
++            sprites[x] = color & PX_OPAQUE ? to6(color) | ((uint32_t)obj->flag[x] << 24) : 0;
++            masks[x] = window[x] | ((uint32_t)(20 - 5 * (obj->prio[x] & 3)) << 8);
++        }
++    } else {
++        memset(sprites, 0, 256 * sizeof *sprites);
++        for (int x = 0; x < 256; ++x) masks[x] = window[x];
++    }
++
++    unsigned scroll = R16(e, 0x10) & 511;
++    if (scroll < 256) scroll += 256;
++    else scroll -= 256;
++    unsigned brightness = ((mb >> 14) & 3) * 32 + ((mb & 31) > 16 ? 16 : mb & 31);
++    regs[0] = (backdrop & 0x3f3f3fu) | (bg_3d && bg_on[0] ? 0x02000000u : 0x01000000u);
++    regs[1] = order;
++    regs[2] = (bldcnt & 0x3fu) | ((uint32_t)((bldcnt >> 8) & 63) << 8) |
++              ((uint32_t)((bldcnt >> 6) & 3) << 16) | ((uint32_t)brightness << 24);
++    regs[3] = eva | (evb << 8) | (evy << 16) | ((uint32_t)(scroll & 255) << 24);
++    if (scroll >= 256) regs[2] |= 0x00800000u;
++}
++#endif
++
+ static void compose_line(Engine* e, int eng, int y, uint32_t disp, uint32_t* line6, uint32_t* dst, uint16_t mb) {
+ 
+     int mode = disp & 7;
+@@ -683,6 +740,13 @@
+     uint32_t eva = bldalpha & 31, evb = (bldalpha >> 8) & 31, evy = bldy & 31;
+     if (eva > 16) eva = 16; if (evb > 16) evb = 16; if (evy > 16) evy = 16;
+     uint32_t backdrop = to6(pal16(e->pal)) | 0x20000000u;
++#ifdef __vita__
++    if (g_vita_layer_frame && dst) {
++        emit_gpu_layers(e, eng, y, bgl, bg_on, &objl, obj_on, winmask,
++                        bg_3d, backdrop, bldcnt, eva, evb, evy, mb);
++        return;
++    }
++#endif
+ 
+     /* drawing order, back to front (the hardware's painter order): for each
+      * priority 3..0: BG3, BG2, BG1, BG0, then that priority's sprites */
+@@ -920,6 +984,13 @@
+         e->obj_mos_y = 0; e->obj_mos_line = 0;
+     }
+     capture_start();
++#ifdef __vita__
++    if (g_cap_active) {
++        extern void gpu3d_capture_needs_3d(void);
++        gpu3d_capture_needs_3d();
++    }
++    g_vita_layer_frame = vita_gpu_layers_enabled() && vita_gpu_has_frame() && !g_cap_active;
++#endif
+ }
+ 
+ /* Per-line register updates before drawing (mosaic line latch, the affine
+@@ -1104,6 +1175,10 @@
+             }
+         }
+     }
++#ifdef __vita__
++    g_vita_engine_a_on_top = a_top;
++    g_vita_lcd_on = (pow & 1) != 0;
++#endif
+     if (!(pow & 1)) {                                               /* LCDs off */
+         memset(g_screen, 0, sizeof g_screen);
+     } else {
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -21,6 +21,7 @@
+ #include <time.h>
+ #if defined(__vita__)
+ #include <psp2/kernel/threadmgr.h>
++#include "../vita/gpu.h"
+ static double ms_now(void) { return sceKernelGetSystemTimeWide() / 1000.0; }
+ #elif defined(DQIX_TIMING)   /* render timing for performance work (Linux test builds) */
+ static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+@@ -1997,7 +1998,13 @@
+      * in this vblank (a sprite's next picture) belong to this list. Drawing here,
+      * before the game's vblank work, paired new positions with old pictures for
+      * a frame (sleeping people's poses flickering as the camera turned). */
++#ifdef __vita__
++    if (g_renderer3d) g_gl_pending = 1;
++    (void)new_list;
++    vita_gpu_latch(r_clear1, r_clear2, r_disp, r_alpharef, r_toon);
++#else
+     if (g_renderer3d && new_list) g_gl_pending = 1;
++#endif
+     g_render_pending = 1;
+ }
+ 
+@@ -2017,8 +2024,17 @@
+     if (!g_render_pending) return;
+     g_render_pending = 0;
+     g_soft_cap = 0;
++#ifdef __vita__
++    double start = ms_now();
++#endif
+     if (g_renderer3d && g_gl_pending) { g_gl_pending = 0; gl_frame(); }
++#ifdef __vita__
++    g_t3d_ms += ms_now() - start;
++    if (g_renderer3d && !g_renderer3d_verify && vita_gpu_has_frame()) return;
++    if (g_renderer3d) g_soft_cap = 1;
++#else
+     if (g_renderer3d && !g_renderer3d_verify) return;
++#endif
+     { extern int draw_skipped(void); if (draw_skipped()) return; }  /* DQIX_PRESENT_FROM (fast replays) */
+     double t0 = ms_now();
+     render_frame();
+diff --git a/vita/build.mk b/vita/build.mk
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -1,22 +1,27 @@
++VITA_GL_PREFIX ?= $(VITASDK)/arm-vita-eabi
++CXX := $(VITASDK)/bin/arm-vita-eabi-g++
+ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m4-v010
++TARGET := build/dq9-vita-m5-v011
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+   runtime/sampler.c runtime/session.c runtime/stub_runtime.c \
+   runtime/transmog_items.c runtime/update.c runtime/upnp.c,$(wildcard runtime/*.c))
+-RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c)
++RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c vita/gpu.c)
+ GENOBJ := $(patsubst $(GEN)/%.c,$(OBJ)/gen/%.o,$(wildcard $(GEN)/*.c))
+ GEN7OBJ := $(patsubst $(GEN7)/%.c,$(OBJ)/gen7/%.o,$(wildcard $(GEN7)/*.c))
+ FLAGS := -O1 -fsigned-char -ffp-contract=off -ffunction-sections -fdata-sections -Iruntime
+ LIBS := -lSceAudio_stub -lSceCtrl_stub -lSceTouch_stub -lSceDisplay_stub -lScePower_stub -lSceKernelThreadMgr_stub -lSceSysmem_stub -lSceIofilemgr_stub -lm
++GL_LIBS := -L$(VITA_GL_PREFIX)/lib -lvitaGL -lvitashark -lSceShaccCgExt -lmathneon \
++  -ltaihen_stub -lSceShaccCg_stub -lSceGxm_stub -lSceCommonDialog_stub -lSceAppMgr_stub \
++  -lSceLibKernel_stub -lSceKernelModulemgr_stub -lSceSysmodule_stub -lSceKernelDmacMgr_stub
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.10 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.11 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+@@ -24,7 +29,7 @@
+ 	$(VITASDK)/bin/vita-make-fself -c -s $(TARGET).velf $@
+ 
+ $(TARGET).elf: $(GENOBJ) $(GEN7OBJ) $(RTOBJ) vita/build.mk
+-	$(CC) -Wl,--gc-sections,--emit-relocs,-z,nocopyreloc -o $@ $(filter %.o,$^) $(LIBS)
++	$(CXX) -Wl,--gc-sections,--emit-relocs,-z,nocopyreloc -o $@ $(filter %.o,$^) $(GL_LIBS) $(LIBS)
+ 
+ $(OBJ)/gen/%.o: $(GEN)/%.c runtime/cpu.h
+ 	@mkdir -p $(@D)
+@@ -36,6 +41,6 @@
+ 
+ $(OBJ)/%.o: %.c vita/build.mk
+ 	@mkdir -p $(@D)
+-	$(CC) $(FLAGS) -O3 -fno-strict-aliasing -DDQIX_NO_NET -I$(GEN) -MMD -MP -c $< -o $@
++	$(CC) $(FLAGS) -I$(VITA_GL_PREFIX)/include -O3 -fno-strict-aliasing -DDQIX_NO_NET -I$(GEN) -MMD -MP -c $< -o $@
+ 
+ -include $(RTOBJ:.o=.d)
+diff --git a/vita/frontend.c b/vita/frontend.c
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -14,6 +14,7 @@
+ #include <psp2/touch.h>
+ #include "nds.h"
+ #include "frontend.h"
++#include "gpu.h"
+ #include "text.h"
+ #include "vita_frontend.h"
+ 
+@@ -23,7 +24,7 @@
+ enum { WIDTH = 960, HEIGHT = 544, FRAME_BYTES = WIDTH * HEIGHT * 4, DS_W = 256, DS_H = 192 };
+ enum { OPTIONS_CHORD = SCE_CTRL_RIGHT | SCE_CTRL_SQUARE, CHEATS_CHORD = SCE_CTRL_LEFT | SCE_CTRL_CIRCLE, EXIT_CHORD = SCE_CTRL_START | SCE_CTRL_SELECT };
+ 
+-typedef struct { int x, y, w, h; } Rect;
++typedef VitaRect Rect;
+ static const struct {
+     const char* name;
+     Rect screens[2];
+@@ -41,7 +42,10 @@
+ static unsigned layout, resolution, experience, gold;
+ static const char* const resolutions[] = { "Nativa Vita", "1x", "2x", "3x", "4x" };
+ enum { RESOLUTIONS = sizeof resolutions / sizeof resolutions[0], CHEAT_MODES = 10 };
+-static int show_fps;
++static int show_fps, gpu_ready, gpu_3d = 1;
++extern int g_vita_engine_a_on_top, g_vita_lcd_on;
++enum { MENU_W = 570, MENU_H = 376, FPS_W = 105, FPS_H = 28 };
++static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+ extern int g_vita_smooth_textures;
+ static int fps_tenths;
+ static unsigned held_menu_buttons;
+@@ -76,7 +80,7 @@
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M4 v0.10, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.11, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -93,12 +97,13 @@
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0;
+-    if (fscanf(file, "%u %d %u %u %u %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth) >= 2) {
++    int stored_fps = 0, smooth = 0, gpu = 1;
++    if (fscanf(file, "%u %d %u %u %u %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu) >= 2) {
+         layout = stored_layout < LAYOUT_COUNT ? stored_layout : 0;
+         resolution = stored_resolution < RESOLUTIONS ? stored_resolution : 0;
+         show_fps = stored_fps != 0;
+         g_vita_smooth_textures = smooth != 0;
++        gpu_3d = gpu != 0;
+         experience = xp < CHEAT_MODES ? xp : 0;
+         gold = money < CHEAT_MODES ? money : 0;
+         vita_cheats_set(experience, gold);
+@@ -109,22 +114,42 @@
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures);
++    fprintf(file, "%u %d %u %u %u %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d);
+     fclose(file);
++}
++
++static void configure_gpu(void) {
++    Rect screen = layouts[layout].screens[g_vita_engine_a_on_top ? 0 : 1];
++    if (!screen.w) screen = layouts[layout].screens[0];
++    vita_gpu_configure(gpu_3d, resolution, screen.w, screen.h);
+ }
+ 
+ void frontend_init(int argc, char** argv) {
+     (void)argc;
+-    SceUID display_memory = sceKernelAllocMemBlock("dqix_display", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+-                                                   4 * 1024 * 1024, NULL);
+-    void* memory = NULL;
+-    if (display_memory < 0 || sceKernelGetMemBlockBase(display_memory, &memory) < 0)
+-        rt_fatal("Cannot allocate display buffers (%x)\n", (unsigned)display_memory);
+-    pixels = memory;
+     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+     if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &touch_panel) >= 0)
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
++    SceCtrlData pad = {0};
++    sceCtrlPeekBufferPositive(0, &pad, 1);
++    if (pad.buttons & SCE_CTRL_LTRIGGER) {
++        vita_log("Software graphics forced by L at startup\n");
++    } else {
++        gpu_ready = vita_gpu_init();
++    }
++    if (gpu_ready) {
++        vita_log("Graphics clocks: GPU %d, bus %d, crossbar %d\n",
++                 scePowerSetGpuClockFrequency(222), scePowerSetBusClockFrequency(222),
++                 scePowerSetGpuXbarClockFrequency(166));
++        configure_gpu();
++    } else {
++        SceUID display_memory = sceKernelAllocMemBlock("dqix_display", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
++                                                       4 * 1024 * 1024, NULL);
++        void* memory = NULL;
++        if (display_memory < 0 || sceKernelGetMemBlockBase(display_memory, &memory) < 0)
++            rt_fatal("Cannot allocate display buffers (%x)\n", (unsigned)display_memory);
++        pixels = memory;
++    }
+     atexit(frontend_shutdown);
+     vita_audio_init();
+     vita_log("Frontend ready, loading overlays from %s\n", argv[2]);
+@@ -225,13 +250,24 @@
+     return dst;
+ }
+ 
+-static void fill_rect(uint32_t* dst, Rect rect, uint32_t color) {
+-    for (int y = rect.y; y < rect.y + rect.h; ++y)
+-        for (int x = rect.x; x < rect.x + rect.w; ++x)
+-            dst[y * WIDTH + x] = color;
+-}
+-
+-static void present(uint32_t* dst) {
++static uint32_t rgba_for_display(uint32_t rgb) {
++    return 0xff000000u | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff);
++}
++
++static void present(const uint32_t* overlay, Rect rect) {
++    if (gpu_ready) {
++        vita_gpu_present(layouts[layout].screens, g_vita_engine_a_on_top, g_vita_lcd_on, overlay, rect);
++        return;
++    }
++    uint32_t* dst = draw_game();
++    if (overlay) {
++        for (int y = 0; y < rect.h; ++y) {
++            uint32_t* row = dst + (rect.y + y) * WIDTH + rect.x;
++            for (int x = 0; x < rect.w; ++x)
++                row[x] = rgba_for_display(overlay[y * rect.w + x]);
++        }
++        clear_buffers |= 1u << back_buffer;
++    }
+     SceDisplayFrameBuf fb = {sizeof fb, dst, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
+     int result = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+     if (result < 0) rt_fatal("Display submission failed: %08x\n", (unsigned)result);
+@@ -249,26 +285,29 @@
+     return buffer;
+ }
+ 
+-static void draw_menu(uint32_t* dst, int cheats, unsigned selected) {
+-    static const char* const options[] = { "Pantallas", "Resolución de salida", "Suavizar texturas 3D", "Mostrar FPS" };
++static void draw_menu(int cheats, unsigned selected, unsigned rows) {
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+-    const char* values[] = {layouts[layout].name, resolutions[resolution], g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No"};
++    const char* values[] = {layouts[layout].name, resolutions[resolution],
++        g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No", gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+-    fill_rect(dst, (Rect){195, 141, 570, 324}, 0xff241a14);
+-    fill_rect(dst, (Rect){211, 205 + (int)selected * 52, 538, 48}, 0xff564137);
+-    text_draw(dst, WIDTH, HEIGHT, 219, 152, 35, 0xffffff, cheats ? "Trucos de combate" : "Opciones de DQIX");
+-    for (unsigned i = 0; i < (cheats ? 2u : 4u); ++i) {
+-        int y = 215 + (int)i * 52;
+-        text_draw(dst, WIDTH, HEIGHT, 225, y, 27, 0xffffff, cheats ? cheat_names[i] : options[i]);
+-        text_draw(dst, WIDTH, HEIGHT, 515, y, 27, 0xffffff, cheats ? cheat_values[i] : values[i]);
+-    }
+-    text_draw(dst, WIDTH, HEIGHT, 219, cheats ? 376 : 428, 22, 0xffffff, "Cruceta: ajustar     X: volver");
++    for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
++    for (unsigned y = 64 + selected * 52; y < 112 + selected * 52; ++y)
++        for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
++    text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
++              cheats ? "Trucos de combate" : "Opciones de DQIX");
++    for (unsigned i = 0; i < rows; ++i) {
++        int y = 74 + (int)i * 52;
++        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 27, 0xffffff, cheats ? cheat_names[i] : options[i]);
++        text_draw(menu_pixels, MENU_W, MENU_H, 320, y, 27, 0xffffff, cheats ? cheat_values[i] : values[i]);
++    }
++    text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 36, 22, 0xffffff, "Cruceta: ajustar     X: volver");
+ }
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : 4;
++    unsigned rows = cheats ? 2 : gpu_ready ? 5 : 4;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -292,18 +331,19 @@
+                 resolution = cycle(resolution, RESOLUTIONS, left);
+             } else if (selected == 2) {
+                 g_vita_smooth_textures = !g_vita_smooth_textures;
++            } else if (selected == 3) {
++                show_fps = !show_fps;
+             } else {
+-                show_fps = !show_fps;
++                gpu_3d = !gpu_3d;
+             }
+         }
+         prior = pad;
+-        uint32_t* dst = draw_game();
+-        draw_menu(dst, cheats, selected);
+-        clear_buffers |= 1u << back_buffer;
+-        present(dst);
++        draw_menu(cheats, selected, rows);
++        present(menu_pixels, (Rect){(WIDTH - MENU_W) / 2, (HEIGHT - MENU_H) / 2, MENU_W, MENU_H});
+     }
+     vita_cheats_set(experience, gold);
+     save_settings();
++    configure_gpu();
+     clear_buffers = 3;
+     vita_audio_mute(0);
+ }
+@@ -348,18 +388,19 @@
+     uint64_t start = g_frame % 300 == 60 ? sceKernelGetSystemTimeWide() : 0;
+     vita_audio_push();
+     fps_update(0);
+-    uint32_t* dst = draw_game();
++    if (gpu_ready) configure_gpu();
+     if (show_fps) {
+         char label[32];
+         snprintf(label, sizeof label, "%d.%d FPS", fps_tenths / 10, fps_tenths % 10);
+-        fill_rect(dst, (Rect){8, 8, 105, 28}, 0xff171717);
+-        text_draw(dst, WIDTH, HEIGHT, 14, 11, 23, 0xffffff, label);
+-    }
+-    uint64_t ready = start ? sceKernelGetSystemTimeWide() : 0;
+-    present(dst);
++        for (unsigned i = 0; i < FPS_W * FPS_H; ++i) fps_pixels[i] = 0x171717;
++        text_draw(fps_pixels, FPS_W, FPS_H, 6, 3, 23, 0xffffff, label);
++    }
++    uint64_t ready_time = start ? sceKernelGetSystemTimeWide() : 0;
++    present(show_fps ? fps_pixels : NULL, (Rect){8, 8, FPS_W, FPS_H});
+     if (start)
+-        vita_log("Frontend: audio/copy %u us, display wait %u us\n",
+-                 (unsigned)(ready - start), (unsigned)(sceKernelGetSystemTimeWide() - ready));
++        vita_log("Frontend: audio %u us, presentation %u us, GPU 3D %d\n",
++                 (unsigned)(ready_time - start), (unsigned)(sceKernelGetSystemTimeWide() - ready_time),
++                 gpu_ready && gpu_3d);
+ }
+ 
+ void frontend_shutdown(void) {
+diff --git a/vita/gpu.c b/vita/gpu.c
+new file mode 100644
+--- /dev/null
++++ b/vita/gpu.c
+@@ -0,0 +1,557 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <psp2/io/stat.h>
++#include <vitaGL.h>
++#include "nds.h"
++#include "gpu.h"
++#include "vita_frontend.h"
++
++enum { DS_W = 256, DS_H = 192, DISPLAY_W = 960, DISPLAY_H = 544,
++       TEX_SLOTS = 192, TEX_BUDGET = 8 * 1024 * 1024, MAX_VERTS = MAX_POLY * (MAX_PV - 2) * 3 };
++static int ready, rt_valid, rt_stencil, rt_w, rt_h, premultiplied;
++static int wanted_w = DS_W, wanted_h = DS_H;
++static GLuint prog_poly, prog_screen, prog_mix, fbo, depth, rt, screen[2], overlay_tex;
++static GLuint layers[2], line_regs[2];
++static int overlay_w, overlay_h;
++static GLint poly_options, mix_premultiplied;
++static uint32_t clear_color, clear_depth;
++static unsigned disp3d, alpha_ref, epoch;
++static GLuint toon_tex, white_tex;
++static GLint mix_premultiplied;
++static uint8_t toon_pixels[32 * 4];
++static uint8_t* decoded;
++static unsigned tex_bytes;
++extern int g_vita_smooth_textures;
++
++typedef struct {
++    uint32_t image, palette;
++    uint64_t hash;
++    GLuint id;
++    unsigned stamp, checked, bytes;
++    int w, h, partial;
++} Texture;
++static Texture textures[TEX_SLOTS];
++
++static const char vertex_polygon[] =
++    "void main(float4 a_pos, float2 a_uv, float4 a_color, out float4 p : POSITION,"
++    " out float2 uv : TEXCOORD0, out float4 color : COLOR0) {"
++    " p = a_pos; uv = a_uv; color = a_color; }";
++
++static const char fragment_polygon[] =
++    "uniform sampler2D u_texture; uniform sampler2D u_toon; uniform float4 u_options;"
++    "float4 main(float2 uv : TEXCOORD0, float4 color : COLOR0) : COLOR {"
++    " float4 texel = float4(1,1,1,1);"
++    " if (u_options.y > 0.5) texel = tex2D(u_texture, uv);"
++    " float mode = u_options.z;"
++    " float alpha = color.a * texel.a;"
++    " float3 rgb = color.rgb * texel.rgb;"
++    " if (mode > 0.5 && mode < 1.5) { rgb = lerp(color.rgb, texel.rgb, texel.a); alpha = color.a; }"
++    " if (mode > 1.5) {"
++    "   float3 toon = tex2D(u_toon, float2((floor(color.r * 31 + 0.5) + 0.5) / 32, 0.5)).rgb;"
++    "   rgb = u_options.w > 0.5 ? saturate(texel.rgb * color.rrr + toon) : texel.rgb * toon;"
++    " }"
++    " if (alpha <= u_options.x) discard;"
++    " return float4(rgb, alpha); }";
++
++static const char vertex_quad[] =
++    "void main(float2 a_pos, float2 a_uv, out float4 p : POSITION, out float2 uv : TEXCOORD0) {"
++    " p = float4(a_pos, 0, 1); uv = a_uv; }";
++
++static const char fragment_screen[] =
++    "uniform sampler2D u_screen;"
++    "float4 main(float2 uv : TEXCOORD0) : COLOR { return float4(tex2D(u_screen, uv).rgb, 1); }";
++
++static const char fragment_mix[] =
++    "uniform sampler2D u_screen; uniform sampler2D u_layers; uniform sampler2D u_regs;"
++    "uniform sampler2D u_3d; uniform float u_premultiplied;"
++    "float4 channels(float4 x) { return floor(x * 255 + 0.5); }"
++    "float flag(float value, float bit) { return fmod(floor(value / bit), 2); }"
++    "float layer_type(float code) {"
++    " if (code >= 128) return 16;"
++    " if (code >= 64) return 1;"
++    " return max(code, 1); }"
++    "float4 layer_at(float2 uv, float slot) {"
++    " return channels(tex2D(u_layers, float2(uv.x, (uv.y + slot) / 6))); }"
++    "void place(float4 pixel, float rank, inout float4 top, inout float4 under,"
++    " inout float top_rank, inout float under_rank) {"
++    " if (pixel.a < 0.5) return;"
++    " if (rank > top_rank) { under = top; under_rank = top_rank; top = pixel; top_rank = rank; }"
++    " else if (rank > under_rank) { under = pixel; under_rank = rank; } }"
++    "float4 main(float2 uv : TEXCOORD0) : COLOR {"
++    " float4 base = channels(tex2D(u_regs, float2(0.125, uv.y)));"
++    " if (base.a < 0.5) return float4(tex2D(u_screen, uv).rgb, 1);"
++    " float4 ranks = channels(tex2D(u_regs, float2(0.375, uv.y)));"
++    " float4 modes = channels(tex2D(u_regs, float2(0.625, uv.y)));"
++    " float4 values = channels(tex2D(u_regs, float2(0.875, uv.y)));"
++    " float4 mask = layer_at(uv, 5);"
++    " float4 top = float4(base.rgb, 32);"
++    " float4 under = float4(0,0,0,0);"
++    " float t = 0, u = -1;"
++    " if (flag(mask.r, 1) > 0.5) {"
++    "   float4 bg0 = layer_at(uv, 0);"
++    "   if (base.a > 1.5) {"
++    "     float scroll = values.a + flag(modes.b, 128) * 256 - 256;"
++    "     float2 uv3 = float2(uv.x + scroll / 256, uv.y);"
++    "     if (uv3.x >= 0 && uv3.x < 1) {"
++    "       float4 p = tex2D(u_3d, uv3);"
++    "       if (p.a > 0) {"
++    "         if (u_premultiplied > 0.5) p.rgb = saturate(p.rgb / p.a);"
++    "         bg0 = float4(floor(p.rgb * 63 + 0.5), 64 + max(1, floor(p.a * 31 + 0.5)));"
++    "       }"
++    "     }"
++    "   } else if (bg0.a > 0.5) bg0.a = 1;"
++    "   place(bg0, ranks.r, top, under, t, u);"
++    " }"
++    " if (flag(mask.r, 2) > 0.5) {"
++    "   float4 p = layer_at(uv, 1); p.a *= 2; place(p, ranks.g, top, under, t, u); }"
++    " if (flag(mask.r, 4) > 0.5) {"
++    "   float4 p = layer_at(uv, 2); p.a *= 4; place(p, ranks.b, top, under, t, u); }"
++    " if (flag(mask.r, 8) > 0.5) {"
++    "   float4 p = layer_at(uv, 3); p.a *= 8; place(p, ranks.a, top, under, t, u); }"
++    " if (flag(mask.r, 16) > 0.5) place(layer_at(uv, 4), mask.g, top, under, t, u);"
++    " float second = under.a > 0.5 ? flag(modes.g, layer_type(under.a)) : 0;"
++    " float effect = fmod(modes.b, 128);"
++    " float3 color = top.rgb;"
++    " if (top.a >= 128 && second > 0.5) {"
++    "   float a = top.a >= 192 ? fmod(top.a, 32) : values.r;"
++    "   float b = top.a >= 192 ? 16 - a : values.g;"
++    "   color = min(floor((top.rgb * a + under.rgb * b + 8) / 16), 63);"
++    " } else if (top.a >= 64 && top.a < 128 && second > 0.5) {"
++    "   float a = fmod(top.a, 32) + 1;"
++    "   color = min(floor((top.rgb * a + under.rgb * (32 - a) + 16) / 32), 63);"
++    " } else if (flag(mask.r, 32) > 0.5 && flag(modes.r, layer_type(top.a)) > 0.5) {"
++    "   if (effect == 1 && second > 0.5)"
++    "     color = min(floor((top.rgb * values.r + under.rgb * values.g + 8) / 16), 63);"
++    "   else if (effect == 2) color += floor(((63 - color) * values.b + 8) / 16);"
++    "   else if (effect == 3) color -= floor((color * values.b + 7) / 16);"
++    " }"
++    " float f = fmod(modes.a, 32);"
++    " float mb = floor(modes.a / 32);"
++    " if (mb == 1) color += floor((63 - color) * f / 16);"
++    " else if (mb == 2) color -= floor((color * f + 15) / 16);"
++    " return float4((4 * color + floor(color / 16)) / 255, 1); }";
++
++static GLuint shader(GLenum type, const char* source) {
++    GLuint id = glCreateShader(type);
++    glShaderSource(id, 1, &source, NULL);
++    glCompileShader(id);
++    GLint ok = 0;
++    glGetShaderiv(id, GL_COMPILE_STATUS, &ok);
++    if (ok) return id;
++    char log[384] = {0};
++    glGetShaderInfoLog(id, sizeof log, NULL, log);
++    vita_log("GPU shader error (%x): %s\n", (unsigned)type, log);
++    glDeleteShader(id);
++    return 0;
++}
++
++static GLuint program(const char* vs, const char* fs, int polygon) {
++    GLuint v = shader(GL_CG_VERTEX_SHADER_EXT, vs), f = shader(GL_CG_FRAGMENT_SHADER_EXT, fs);
++    if (!v || !f) return 0;
++    GLuint p = glCreateProgram();
++    glAttachShader(p, v);
++    glAttachShader(p, f);
++    glBindAttribLocation(p, 0, "a_pos");
++    glBindAttribLocation(p, 1, "a_uv");
++    if (polygon) glBindAttribLocation(p, 2, "a_color");
++    glLinkProgram(p);
++    GLint ok = 0;
++    glGetProgramiv(p, GL_LINK_STATUS, &ok);
++    if (!ok) {
++        char log[384] = {0};
++        glGetProgramInfoLog(p, sizeof log, NULL, log);
++        vita_log("GPU link error: %s\n", log);
++        return 0;
++    }
++    return p;
++}
++
++static void bind_texture(unsigned unit, GLuint texture) {
++    glActiveTexture(GL_TEXTURE0 + unit);
++    glBindTexture(GL_TEXTURE_2D, texture);
++}
++
++static GLuint make_texture(int w, int h, GLenum fmt, const void* data) {
++    GLuint id;
++    glGenTextures(1, &id);
++    bind_texture(0, id);
++    glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    return id;
++}
++
++static void upload(GLuint id, int w, int h, GLenum fmt, const void* data) {
++    bind_texture(0, id);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, data);
++}
++
++static int render_target(int w, int h) {
++    if (rt_valid && rt_w == w && rt_h == h) return 1;
++    if (fbo) glDeleteFramebuffers(1, &fbo);
++    if (depth) glDeleteRenderbuffers(1, &depth);
++    if (rt) glDeleteTextures(1, &rt);
++    rt = make_texture(w, h, GL_RGBA, NULL);
++    glGenFramebuffers(1, &fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt, 0);
++    glGenRenderbuffers(1, &depth);
++    glBindRenderbuffer(GL_RENDERBUFFER, depth);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
++    rt_stencil = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    if (!rt_stencil) {
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
++        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
++    }
++    rt_valid = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    rt_w = w; rt_h = h;
++    vita_log("GPU target %dx%d: %s, stencil %d\n", w, h, rt_valid ? "OK" : "failed", rt_stencil);
++    return rt_valid;
++}
++
++int vita_gpu_init(void) {
++    SceIoStat st;
++    if (sceIoGetstat("ur0:data/libshacccg.suprx", &st) < 0 &&
++        sceIoGetstat("ur0:data/external/libshacccg.suprx", &st) < 0) {
++        vita_log("GPU disabled: libshacccg.suprx missing\n");
++        return 0;
++    }
++
++    sceIoMkdir(DQ9_DATA "shader_cache", 0777);
++    vglSetShaderCachePath(DQ9_DATA "shader_cache");
++    vglSetupRuntimeShaderCompiler(SHARK_OPT_FAST, GL_TRUE, GL_FALSE, GL_FALSE);
++    int lowered = vglInitWithCustomSizes(0, DISPLAY_W, DISPLAY_H, 16 * 1024 * 1024,
++                                        32 * 1024 * 1024, 0, 0, SCE_GXM_MULTISAMPLE_NONE);
++    if (lowered) vita_log("VitaGL reported a smaller display mode\n");
++    vglWaitVblankStart(GL_TRUE);
++
++    prog_screen = program(vertex_quad, fragment_screen, 0);
++    prog_poly = program(vertex_polygon, fragment_polygon, 1);
++    prog_mix = program(vertex_quad, fragment_mix, 0);
++    if (!prog_screen || !prog_poly || !prog_mix) return 0;
++    glUseProgram(prog_screen);
++    glUniform1i(glGetUniformLocation(prog_screen, "u_screen"), 0);
++    glUseProgram(prog_poly);
++    glUniform1i(glGetUniformLocation(prog_poly, "u_texture"), 0);
++    GLint poly_toon = glGetUniformLocation(prog_poly, "u_toon");
++    glUniform1i(poly_toon, 1);
++    poly_options = glGetUniformLocation(prog_poly, "u_options");
++    glUseProgram(prog_mix);
++    static const char* const names[] = {"u_screen", "u_layers", "u_regs", "u_3d"};
++    for (unsigned i = 0; i < sizeof names / sizeof *names; ++i)
++        glUniform1i(glGetUniformLocation(prog_mix, names[i]), i);
++
++    mix_premultiplied = glGetUniformLocation(prog_mix, "u_premultiplied");
++    uint32_t white = 0xffffffffu;
++    white_tex = make_texture(1, 1, GL_RGBA, &white);
++    screen[0] = make_texture(DS_W, DS_H, GL_BGRA, NULL);
++    screen[1] = make_texture(DS_W, DS_H, GL_BGRA, NULL);
++    for (int i = 0; i < 2; ++i) {
++        layers[i] = make_texture(DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA, NULL);
++        line_regs[i] = make_texture(VITA_LINE_REGS, DS_H, GL_RGBA, NULL);
++    }
++    toon_tex = make_texture(32, 1, GL_RGBA, NULL);
++    decoded = malloc(1024 * 1024 * 4);
++    if (!decoded || !render_target(DS_W, DS_H)) return 0;
++    vita_log("VitaGL ready for polygon rasterization and screen composition\n");
++    ready = 1;
++    return 1;
++}
++
++void vita_gpu_latch(uint32_t clear, uint32_t depth_value, unsigned disp, unsigned alpha,
++                    const uint16_t toon[32]) {
++    clear_color = clear;
++    clear_depth = depth_value;
++    disp3d = disp;
++    alpha_ref = alpha;
++    for (int i = 0; i < 32; ++i) {
++        toon_pixels[4 * i] = (toon[i] & 31) * 255 / 31;
++        toon_pixels[4 * i + 1] = ((toon[i] >> 5) & 31) * 255 / 31;
++        toon_pixels[4 * i + 2] = ((toon[i] >> 10) & 31) * 255 / 31;
++        toon_pixels[4 * i + 3] = 255;
++    }
++}
++
++static void drop_texture(Texture* p) {
++    glDeleteTextures(1, &p->id);
++    tex_bytes -= p->bytes;
++    *p = (Texture){0};
++}
++
++static Texture* least_recent(void) {
++    Texture* oldest = &textures[0];
++    for (unsigned i = 0; i < TEX_SLOTS; ++i) {
++        if (!textures[i].id) return &textures[i];
++        if (textures[i].stamp < oldest->stamp) oldest = &textures[i];
++    }
++    return oldest;
++}
++
++static Texture* texture_for(uint32_t image, uint32_t palette) {
++    const uint32_t key = image & ~0x000f0000u;
++    Texture* found = NULL;
++    for (unsigned i = 0; i < TEX_SLOTS; ++i) {
++        if (textures[i].id && textures[i].image == key && textures[i].palette == palette) {
++            found = &textures[i];
++            break;
++        }
++    }
++    if (found && found->checked == epoch) return found;
++    uint64_t hash = gpu3d_texture_hash(key, palette);
++    if (found && found->hash == hash) {
++        found->checked = found->stamp = epoch;
++        return found;
++    }
++    if (found) drop_texture(found);
++    int w, h;
++    if (!gpu3d_tex_size(key, &w, &h)) return NULL;
++    unsigned bytes = (unsigned)w * (unsigned)h * 4;
++    Texture* slot;
++    while ((slot = least_recent())->id || tex_bytes + bytes > TEX_BUDGET) {
++        if (!slot->id) {
++            for (unsigned i = 0; i < TEX_SLOTS; ++i)
++                if (textures[i].id && (!slot->id || textures[i].stamp < slot->stamp)) slot = &textures[i];
++        }
++        drop_texture(slot);
++    }
++    gpu3d_decode_texture(key, palette, decoded);
++    int partial = 0;
++    for (unsigned i = 3; i < bytes; i += 4) {
++        if (decoded[i] && decoded[i] < 255) { partial = 1; break; }
++    }
++    GLuint id = make_texture(w, h, GL_RGBA, decoded);
++    *slot = (Texture){key, palette, hash, id, epoch, epoch, bytes, w, h, partial};
++    tex_bytes += bytes;
++    return slot;
++}
++
++typedef struct {
++    uint32_t image, palette, state;
++    int translucent;
++} Batch;
++static float positions[MAX_VERTS * 4], uvs[MAX_VERTS * 2];
++static uint8_t colors[MAX_VERTS * 4];
++static unsigned vertices;
++
++static GLint wrap_mode(uint32_t image, unsigned axis) {
++    if (!(image & (1u << (16 + axis)))) return GL_CLAMP_TO_EDGE;
++    return image & (1u << (18 + axis)) ? GL_MIRRORED_REPEAT : GL_REPEAT;
++}
++
++static void flush(const Batch* b) {
++    if (!vertices) return;
++    Texture* t = NULL;
++    if ((disp3d & 1) && ((b->image >> 26) & 7)) t = texture_for(b->image, b->palette);
++    if (t) {
++        bind_texture(0, t->id);
++        GLint filter = g_vita_smooth_textures ? GL_LINEAR : GL_NEAREST;
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_mode(b->image, 0));
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_mode(b->image, 1));
++    } else {
++        bind_texture(0, white_tex);
++    }
++    glUniform4f(poly_options, alpha_ref / 31.0f, t != NULL, (b->state >> 4) & 3, (disp3d & 2) != 0);
++
++    int translucent = b->translucent || (t && t->partial);
++    glDepthMask(!translucent || (b->state & (1u << 11)));
++    if (b->state & (1u << 14)) {
++        glDepthFunc(GL_LEQUAL);
++        glEnable(GL_POLYGON_OFFSET_FILL);
++        glPolygonOffset(-1, -2);
++    } else {
++        glDepthFunc(GL_LESS);
++        glDisable(GL_POLYGON_OFFSET_FILL);
++    }
++    if (rt_stencil && translucent) {
++        glEnable(GL_STENCIL_TEST);
++        glStencilFunc(GL_NOTEQUAL, ((b->state >> 24) & 63) + 1, 0xff);
++        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
++    } else {
++        glDisable(GL_STENCIL_TEST);
++    }
++
++    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, positions);
++    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uvs);
++    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, colors);
++    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)vertices);
++    vertices = 0;
++}
++
++static uint8_t vertex_channel(float color) {
++    if (color <= 0) return 0;
++    if (color >= 31) return 255;
++    return (uint8_t)(color * (255.0f / 31.0f));
++}
++
++static void append_vertex(const SVtx* src, float alpha, float inv_w, float inv_h, int width) {
++    unsigned i = vertices++;
++    float w = src->iw > 0 ? 1.0f / src->iw : 1;
++    float z = src->zn < 1.0f ? src->zn : 1.0f;
++    positions[i * 4] = (src->x * (2.0f / width) - 1.0f) * w;
++    positions[i * 4 + 1] = (src->y * (2.0f / DS_H) - 1.0f) * w;
++    positions[i * 4 + 2] = (z * 2.0f - 1.0f) * w;
++    positions[i * 4 + 3] = w;
++    uvs[i * 2] = src->s * inv_w;
++    uvs[i * 2 + 1] = src->t * inv_h;
++    colors[i * 4] = vertex_channel(src->r);
++    colors[i * 4 + 1] = vertex_channel(src->g);
++    colors[i * 4 + 2] = vertex_channel(src->b);
++    colors[i * 4 + 3] = (uint8_t)alpha;
++}
++
++static int has_frame;
++
++static void render(const Frame3D* frame) {
++    has_frame = 0;
++    if (!render_target(wanted_w, wanted_h) && !render_target(DS_W, DS_H)) return;
++    ++epoch;
++    upload(toon_tex, 32, 1, GL_RGBA, toon_pixels);
++    bind_texture(1, toon_tex);
++    bind_texture(0, 0);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glViewport(0, 0, rt_w, rt_h);
++    glDisable(GL_SCISSOR_TEST);
++    glDisable(GL_CULL_FACE);
++    glDepthMask(GL_TRUE);
++    glStencilMask(0xff);
++    premultiplied = (disp3d & 8) != 0;
++    float a = ((clear_color >> 16) & 31) / 31.0f;
++    float c = (premultiplied ? a : 1.0f) / 31.0f;
++    glClearColor((clear_color & 31) * c, ((clear_color >> 5) & 31) * c,
++                 ((clear_color >> 10) & 31) * c, a);
++    glClearDepthf(((clear_depth & 0x7fff) * 512u + 511u) / 16777215.0f);
++    glClearStencil(0);
++    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (rt_stencil ? GL_STENCIL_BUFFER_BIT : 0));
++    glUseProgram(prog_poly);
++    glEnable(GL_DEPTH_TEST);
++    if (disp3d & 8) {
++        glEnable(GL_BLEND);
++        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
++    } else {
++        glDisable(GL_BLEND);
++    }
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    glEnableVertexAttribArray(2);
++
++    Batch batch = {0};
++    for (int i = 0; i < frame->n; ++i) {
++        const Poly* p = frame->order[i];
++        unsigned alpha = (p->attr >> 16) & 31;
++        if (p->n < 3 || p->n > MAX_PV || !alpha || ((p->attr >> 4) & 3) == 3) continue;
++        Batch next = {p->teximg, p->pltt, p->attr & 0x3f004830u, p->translucent};
++        if (vertices && (next.image != batch.image || next.palette != batch.palette ||
++                         next.state != batch.state || next.translucent != batch.translucent))
++            flush(&batch);
++        batch = next;
++        int w = 1, h = 1;
++        gpu3d_tex_size(p->teximg, &w, &h);
++        float iw = 1.0f / w, ih = 1.0f / h;
++        float a = alpha * (255.0f / 31.0f) + 0.5f;
++        for (int v = 1; v + 1 < p->n; ++v) {
++            append_vertex(&p->v[0], a, iw, ih, frame->width);
++            append_vertex(&p->v[v], a, iw, ih, frame->width);
++            append_vertex(&p->v[v + 1], a, iw, ih, frame->width);
++        }
++    }
++    flush(&batch);
++    glDisable(GL_POLYGON_OFFSET_FILL);
++    glDisable(GL_STENCIL_TEST);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_BLEND);
++    glDisableVertexAttribArray(2);
++    glDepthMask(GL_TRUE);
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    has_frame = 1;
++}
++
++static void vblank(void) {}
++static const Renderer3D renderer = {vblank, render};
++
++int vita_gpu_layers_enabled(void) {
++    return ready && g_renderer3d == &renderer;
++}
++
++int vita_gpu_has_frame(void) {
++    return has_frame;
++}
++
++void vita_gpu_configure(int enabled, unsigned scale, int w, int h) {
++    if (!ready) return;
++    if (enabled != (g_renderer3d == &renderer)) has_frame = 0;
++    g_renderer3d = enabled ? &renderer : NULL;
++    if (!scale && w > 0 && h > 0) {
++        wanted_w = w;
++        wanted_h = h;
++    } else {
++        int factor = scale ? (int)scale : 1;
++        wanted_w = DS_W * factor;
++        wanted_h = DS_H * factor;
++    }
++}
++
++static void quad(GLuint texture, VitaRect r) {
++    if (!r.w || !r.h) return;
++    const float x0 = r.x / 480.0f - 1, x1 = (r.x + r.w) / 480.0f - 1;
++    const float y0 = 1 - r.y / 272.0f, y1 = 1 - (r.y + r.h) / 272.0f;
++    const float pos[] = {x0,y0, x1,y0, x0,y1, x1,y1};
++    const float uv[] = {0,0, 1,0, 0,1, 1,1};
++    bind_texture(0, texture);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
++    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++}
++
++void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
++                      const uint32_t* overlay, VitaRect overlay_rect) {
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    glViewport(0, 0, DISPLAY_W, DISPLAY_H);
++    glClearColor(0, 0, 0, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_BLEND);
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    int a = a_on_top ? 0 : 1;
++    if (lcd_on) {
++        for (int i = 0; i < 2; ++i) {
++            if (!rect[i].w) continue;
++            upload(screen[i], DS_W, DS_H, GL_BGRA, g_screen[i]);
++            if (g_vita_layer_frame && has_frame) {
++                int engine = i != a;
++                upload(layers[engine], DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA, g_vita_layers[engine]);
++                upload(line_regs[engine], VITA_LINE_REGS, DS_H, GL_RGBA, g_vita_line_regs[engine]);
++                bind_texture(1, layers[engine]);
++                bind_texture(2, line_regs[engine]);
++                bind_texture(3, rt);
++                glUseProgram(prog_mix);
++                glUniform1f(mix_premultiplied, (float)premultiplied);
++            } else {
++                glUseProgram(prog_screen);
++            }
++            quad(screen[i], rect[i]);
++        }
++    }
++    if (overlay) {
++        if (overlay_rect.w != overlay_w || overlay_rect.h != overlay_h) {
++            if (overlay_tex) glDeleteTextures(1, &overlay_tex);
++            overlay_w = overlay_rect.w; overlay_h = overlay_rect.h;
++            overlay_tex = make_texture(overlay_w, overlay_h, GL_BGRA, overlay);
++        } else {
++            upload(overlay_tex, overlay_w, overlay_h, GL_BGRA, overlay);
++        }
++        glUseProgram(prog_screen);
++        quad(overlay_tex, overlay_rect);
++    }
++    vglSwapBuffers(GL_FALSE);
++}
+diff --git a/vita/gpu.h b/vita/gpu.h
+new file mode 100644
+--- /dev/null
++++ b/vita/gpu.h
+@@ -0,0 +1,18 @@
++#pragma once
++#include <stdint.h>
++#include "gpu3d.h"
++
++typedef struct { int x, y, w, h; } VitaRect;
++enum { VITA_DS_WIDTH = 256, VITA_DS_HEIGHT = 192, VITA_LAYER_COUNT = 6, VITA_LINE_REGS = 4 };
++extern uint32_t g_vita_layers[2][VITA_LAYER_COUNT][VITA_DS_HEIGHT][VITA_DS_WIDTH];
++extern uint32_t g_vita_line_regs[2][VITA_DS_HEIGHT][VITA_LINE_REGS];
++extern int g_vita_layer_frame;
++
++int vita_gpu_init(void);
++void vita_gpu_configure(int enabled, unsigned scale, int width, int height);
++int vita_gpu_layers_enabled(void);
++void vita_gpu_present(const VitaRect screens[2], int engine_a_on_top, int lcd_on,
++                      const uint32_t* overlay, VitaRect overlay_rect);
++void vita_gpu_latch(uint32_t clear, uint32_t depth, unsigned disp, unsigned alpha,
++                    const uint16_t toon[32]);
++int vita_gpu_has_frame(void);
