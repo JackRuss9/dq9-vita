@@ -1,0 +1,175 @@
+diff --git a/vita/audio.c b/vita/audio.c
+--- a/vita/audio.c
++++ b/vita/audio.c
+@@ -18,6 +18,7 @@
+ static int playback(SceSize size, void* arg) {
+     (void)size;
+     (void)arg;
++    vita_log("Audio worker running on CPU%d\n", sceKernelGetCpuId());
+     unsigned read = 0, back = 0, underruns = 0;
+     int playing = 0;
+     int16_t tail[2] = {0, 0};
+@@ -69,18 +70,22 @@
+         vita_log("Audio port unavailable: %08x\n", (unsigned)port);
+         return;
+     }
+-    worker = sceKernelCreateThread("dq9_audio", playback, 0x10000100, 0x10000, 0, 0x40000, NULL);
+-    if (worker < 0)
+-        worker = sceKernelCreateThread("dq9_audio", playback, 0x10000100, 0x10000, 0, 0, NULL);
+-    int result = worker;
+-    if (worker >= 0) {
+-        atomic_store(&running, 1);
+-        result = sceKernelStartThread(worker, 0, NULL);
++    static const unsigned masks[] = {0x80000, 0x40000, 0};
++    int result = -1;
++    for (unsigned i = 0; i < sizeof masks / sizeof *masks; ++i) {
++        worker = sceKernelCreateThread("dq9_audio", playback, 0x10000100, 0x10000, 0, masks[i], NULL);
++        result = worker;
++        if (worker >= 0) {
++            atomic_store(&running, 1);
++            result = sceKernelStartThread(worker, 0, NULL);
++            if (result >= 0) break;
++            atomic_store(&running, 0);
++            sceKernelDeleteThread(worker);
++            worker = -1;
++        }
++        vita_log("Audio affinity %08x unavailable: %08x\n", masks[i], (unsigned)result);
+     }
+     if (result < 0) {
+-        vita_log("Audio thread unavailable: %08x\n", (unsigned)result);
+-        atomic_store(&running, 0);
+-        if (worker >= 0) sceKernelDeleteThread(worker);
+         sceAudioOutReleasePort(port);
+         worker = port = -1;
+         return;
+diff --git a/vita/build.mk b/vita/build.mk
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v011
++TARGET := build/dq9-vita-m5-v012
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -21,7 +21,7 @@
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.11 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.12 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -80,7 +80,7 @@
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.11, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.12, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+diff --git a/vita/gpu.c b/vita/gpu.c
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -13,6 +13,11 @@
+ static int wanted_w = DS_W, wanted_h = DS_H;
+ static GLuint prog_poly, prog_screen, prog_mix, fbo, depth, rt, screen[2], overlay_tex;
+ static GLuint layers[2], line_regs[2];
++static uint32_t cached_layers[2][VITA_LAYER_COUNT][DS_H][DS_W];
++static uint32_t cached_regs[2][DS_H][VITA_LINE_REGS];
++static unsigned layers_valid[2];
++static int regs_valid[2];
++
+ static int overlay_w, overlay_h;
+ static GLint poly_options, mix_premultiplied;
+ static uint32_t clear_color, clear_depth;
+@@ -512,6 +517,45 @@
+     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+ }
+ 
++typedef struct {
++    unsigned layer_uploads, bytes, fallback_screens;
++} UploadStats;
++
++static int upload_layers(int engine, UploadStats* stats) {
++    const size_t layer_bytes = sizeof cached_layers[engine][0];
++    const uint32_t (*regs)[VITA_LINE_REGS] = g_vita_line_regs[engine];
++    int needs_fallback = 0;
++    for (int y = 0; y < DS_H; ++y) {
++        if (!(regs[y][0] >> 24)) {
++            needs_fallback = 1;
++            break;
++        }
++    }
++
++    for (unsigned layer = 0; layer < VITA_LAYER_COUNT; ++layer) {
++        const void* src = g_vita_layers[engine][layer];
++        void* cache = cached_layers[engine][layer];
++        unsigned bit = 1u << layer;
++        if ((layers_valid[engine] & bit) && memcmp(cache, src, layer_bytes) == 0) continue;
++        bind_texture(0, layers[engine]);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (int)layer * DS_H, DS_W, DS_H,
++                        GL_RGBA, GL_UNSIGNED_BYTE, src);
++        memcpy(cache, src, layer_bytes);
++        layers_valid[engine] |= bit;
++        ++stats->layer_uploads;
++        stats->bytes += layer_bytes;
++    }
++
++    const size_t reg_bytes = sizeof cached_regs[engine];
++    if (!regs_valid[engine] || memcmp(cached_regs[engine], regs, reg_bytes) != 0) {
++        upload(line_regs[engine], VITA_LINE_REGS, DS_H, GL_RGBA, regs);
++        memcpy(cached_regs[engine], regs, reg_bytes);
++        regs_valid[engine] = 1;
++        stats->bytes += reg_bytes;
++    }
++    return needs_fallback;
++}
++
+ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+                       const uint32_t* overlay, VitaRect overlay_rect) {
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+@@ -523,14 +567,18 @@
+     glEnableVertexAttribArray(0);
+     glEnableVertexAttribArray(1);
+     int a = a_on_top ? 0 : 1;
++    UploadStats stats = {0};
+     if (lcd_on) {
+         for (int i = 0; i < 2; ++i) {
+             if (!rect[i].w) continue;
+-            upload(screen[i], DS_W, DS_H, GL_BGRA, g_screen[i]);
+-            if (g_vita_layer_frame && has_frame) {
+-                int engine = i != a;
+-                upload(layers[engine], DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA, g_vita_layers[engine]);
+-                upload(line_regs[engine], VITA_LINE_REGS, DS_H, GL_RGBA, g_vita_line_regs[engine]);
++            int mix = g_vita_layer_frame && has_frame;
++            int engine = i != a;
++            if (!mix || upload_layers(engine, &stats)) {
++                upload(screen[i], DS_W, DS_H, GL_BGRA, g_screen[i]);
++                ++stats.fallback_screens;
++                stats.bytes += sizeof g_screen[i];
++            }
++            if (mix) {
+                 bind_texture(1, layers[engine]);
+                 bind_texture(2, line_regs[engine]);
+                 bind_texture(3, rt);
+@@ -554,4 +602,11 @@
+         quad(overlay_tex, overlay_rect);
+     }
+     vglSwapBuffers(GL_FALSE);
+-}
++    static uint64_t last_sample = UINT64_MAX;
++    if (g_frame != last_sample && g_frame % 300 == 60) {
++        last_sample = g_frame;
++        vita_log("GPU uploads f%llu: %u KiB, %u layers changed, %u fallback screens\n",
++                 (unsigned long long)g_frame, stats.bytes / 1024, stats.layer_uploads,
++                 stats.fallback_screens);
++    }
++}
