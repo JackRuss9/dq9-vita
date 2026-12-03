@@ -1,0 +1,1160 @@
+diff --git a/runtime/card.c b/runtime/card.c
+--- a/runtime/card.c
++++ b/runtime/card.c
+@@ -38,6 +38,7 @@
+  * names come from the ROM's own file table (nothing kept here). */
+ char g_scene_map[32], g_scene_movie[32];
+ uint64_t g_scene_movie_frame;                 /* when the movie last read data */
++#ifndef __vita__
+ typedef struct { uint32_t start, end; uint16_t kind; char name[26]; } SceneFile;   /* kind: 1 map, 2 movie */
+ static SceneFile* g_sfiles; static int g_nsfiles = -1;
+ static int sfile_cmp(const void* a, const void* b) { uint32_t x = ((const SceneFile*)a)->start, y = ((const SceneFile*)b)->start; return x < y ? -1 : x > y; }
+@@ -93,6 +94,10 @@
+     }
+ }
+ 
++#else
++void vita_rom_read(size_t offset, void* dest, size_t count);
++#endif
++
+ static void rom_start(Core* k, uint32_t ctl) {
+     const uint8_t* cmd = &g_io[0x1A8];
+     uint32_t bs = (ctl >> 24) & 7;
+@@ -105,12 +110,28 @@
+     g_card_t0 = time_cycles() + (uint64_t)g_card_xfer * (cmddelay + 4);
+     if (cmd[0] == 0xB7) {
+         uint32_t addr = ((uint32_t)cmd[1] << 24) | (cmd[2] << 16) | (cmd[3] << 8) | cmd[4];
++#ifdef __vita__
++        for (uint32_t i = 0; i < len;) {
++            uint32_t a = addr + i;
++            size_t span = len - i;
++            if (a < 0x8000) {
++                size_t block = 0x200 - (a & 0x1FF);
++                if (span > block) span = block;
++                a = 0x8000 + (a & 0x1FF);
++            }
++            size_t offset = a % g_rom_size;
++            if (span > g_rom_size - offset) span = g_rom_size - offset;
++            vita_rom_read(offset, g_card_buf + i, span);
++            i += span;
++        }
++#else
+         if (len) scene_note_read(addr);
+         for (uint32_t i = 0; i < len; i++) {
+             uint32_t a = addr + i;
+             if (a < 0x8000) a = 0x8000 + (a & 0x1FF);
+             g_card_buf[i] = g_rom[a % g_rom_size];
+         }
++#endif
+         int dmas = 0;
+         for (int ch = 0; ch < 4; ch++) if (k->dma[ch].pending == DMA_CARD && (k->dma[ch].ctl & 0x80000000u)) {
+             dmas |= 1 << ch;
+diff --git a/runtime/cheats.c b/runtime/cheats.c
+--- a/runtime/cheats.c
++++ b/runtime/cheats.c
+@@ -329,6 +329,63 @@
+     have = 1;
+ }
+ 
++#ifdef __vita__
++static unsigned vita_xp, vita_gold;
++static unsigned cheat_epoch;
++
++void vita_cheats_set(unsigned xp, unsigned gold) {
++    if (vita_xp != xp || vita_gold != gold) ++cheat_epoch;
++    vita_xp = xp;
++    vita_gold = gold;
++}
++
++static uint32_t multiply_reward(uint32_t before, uint32_t after, unsigned mode) {
++    const uint32_t limit = 9999999;
++    if (!mode || after <= before || after >= limit) return after;
++    if (mode >= 9) return limit;
++    uint64_t value = before + ((uint64_t)(after - before) << mode);
++    return value > limit ? limit : (uint32_t)value;
++}
++
++void vita_cheats_frame(void) {
++    enum { GOLD = 0x020F6D48u };
++    static uint32_t character[4], experience[4][XP_N], gold;
++    static unsigned epoch;
++    static int watching;
++    if ((!vita_xp && !vita_gold) || !in_battle()) {
++        watching = 0;
++        return;
++    }
++    int apply = watching && epoch == cheat_epoch;
++    if (vita_gold) {
++        uint32_t value = r32(GOLD);
++        uint32_t adjusted = apply ? multiply_reward(gold, value, vita_gold) : value;
++        if (adjusted != value) w32(GOLD, adjusted);
++        gold = adjusted;
++    }
++    if (vita_xp) {
++        uint32_t members[4];
++        int n = party(members);
++        for (int i = 0; i < 4; ++i) {
++            uint32_t c = i < n ? char_of(members[i]) : 0;
++            if (c && valid(c + XP_ROW) && valid(c + XP_ROW + 4 * XP_N - 1)) {
++                for (int job = 0; job < XP_N; ++job) {
++                    uint32_t address = c + XP_ROW + 4 * job;
++                    uint32_t value = r32(address);
++                    uint32_t adjusted = apply && character[i] == c
++                        ? multiply_reward(experience[i][job], value, vita_xp) : value;
++                    if (adjusted != value) w32(address, adjusted);
++                    experience[i][job] = adjusted;
++                }
++            }
++            character[i] = c;
++        }
++    }
++    epoch = cheat_epoch;
++    watching = 1;
++}
++#endif
++
+ const char* cheats_frame(void) {
+     if (!on()) return NULL;
+     if (!valid(r32(GAMESTATE + 8)) && !valid(r32(GAMESTATE + 12))) return NULL;   /* no game objects yet */
+diff --git a/runtime/coro.h b/runtime/coro.h
+--- a/runtime/coro.h
++++ b/runtime/coro.h
+@@ -3,7 +3,9 @@
+ #pragma once
+ #include <stdlib.h>
+ 
+-#ifdef _WIN32
++#if defined(__vita__)
++#include "../vita/coro.h"
++#elif defined(_WIN32)
+ #include <windows.h>
+ typedef struct { LPVOID fiber; } Coro;
+ static inline void coro_init_main(Coro* c) { c->fiber = ConvertThreadToFiber(NULL); if (!c->fiber) c->fiber = GetCurrentFiber(); }
+diff --git a/runtime/cpu_bios.c b/runtime/cpu_bios.c
+--- a/runtime/cpu_bios.c
++++ b/runtime/cpu_bios.c
+@@ -357,6 +357,10 @@
+     rt_fatal("ARM7: untranslatable instruction %08x at %08x\n", w, a);
+ }
+ 
++#ifdef __vita__
++#include "../vita/vita_frontend.h"
++#endif
++
+ /* ---------------------------------------------------------------- logging */
+ int g_log_level = 2;
+ /* At most LOG_PER_FRAME lines per frame: a burst (the game clearing memory
+@@ -370,7 +374,12 @@
+         if (dropped) {
+             char note[128];
+             snprintf(note, sizeof note, "[f%llu] ... %u more log lines in that frame not shown\n", (unsigned long long)dropped_frame, dropped);
+-            fputs(note, stderr); report_log_line(note);
++#ifdef __vita__
++            vita_log("%s", note);
++#else
++            fputs(note, stderr);
++#endif
++            report_log_line(note);
+         }
+         frame = g_frame; count = 0; dropped = 0;
+     }
+@@ -380,7 +389,11 @@
+     va_list ap; va_start(ap, fmt);
+     vsnprintf(line + n, sizeof line - (size_t)n, fmt, ap);
+     va_end(ap);
++#ifdef __vita__
++    vita_log("%s", line);
++#else
+     fputs(line, stderr);
++#endif
+     report_log_line(line);
+ }
+ _Noreturn void rt_fatal(const char* fmt, ...) {
+@@ -388,7 +401,11 @@
+     va_list ap; va_start(ap, fmt);
+     vsnprintf(msg, sizeof msg, fmt, ap);
+     va_end(ap);
++#ifdef __vita__
++    vita_log("FATAL [frame %llu, %s]: %s", (unsigned long long)g_frame, arm7_is_running() ? "ARM7" : "ARM9", msg);
++#else
+     fprintf(stderr, "FATAL [frame %llu, %s]: %s", (unsigned long long)g_frame, arm7_is_running() ? "ARM7" : "ARM9", msg);
++#endif
+     trace_dump(stderr, 32);
+     backup_flush();
+     char reason[600];
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -949,16 +949,20 @@
+     }
+ }
+ 
++void gpu_render_line_(int line);
+ double g_t2d_ms;
++#ifdef __vita__
++void gpu_render_line(int line) { gpu_render_line_(line); }
++#else
+ #include <time.h>
+ #if defined(_WIN32) && !defined(TIME_UTC)                       /* (MinGW with the old C runtime) */
+ #include <windows.h>
+ static double ms_now2(void) { LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); return (double)c.QuadPart * 1e3 / (double)f.QuadPart; }
+ #else
+-static double ms_now2(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
++static double ms_now2(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+ #endif   /* always on: bug reports show 2D time */
+-void gpu_render_line_(int line);
+ void gpu_render_line(int line) { double t0 = ms_now2(); gpu_render_line_(line); g_t2d_ms += ms_now2() - t0; }
++#endif
+ /* DQIX_PRESENT_FROM=frame (tests: fast replays): nothing is drawn before that
+  * frame, only the game runs. Drawing starts a little early so that pictures the
+  * game keeps between frames (display capture) are there again. */
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -19,7 +19,10 @@
+ #include "nds.h"
+ #include "gpu3d.h"
+ #include <time.h>
+-#ifdef DQIX_TIMING   /* render timing for performance work (Linux test builds) */
++#if defined(__vita__)
++#include <psp2/kernel/threadmgr.h>
++static double ms_now(void) { return sceKernelGetSystemTimeWide() / 1000.0; }
++#elif defined(DQIX_TIMING)   /* render timing for performance work (Linux test builds) */
+ static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+ #else
+ static double ms_now(void) { return 0; }
+@@ -973,7 +976,12 @@
+     if (it->xdiff != 0 && (!it->linear || it->wbuffer)) {
+         u32 num = ((u32)x * (u32)it->w0n) << it->shift;
+         u32 den = (u32)x * (u32)it->w0d + (u32)(it->xdiff - x) * (u32)it->w1d;
+-        it->yfactor = den == 0 ? 0 : num / den;
++#ifdef __vita__
++        // Binary64 has enough precision to truncate this 32-bit quotient exactly.
++        it->yfactor = den ? (u32)((double)num / (double)den) : 0;
++#else
++        it->yfactor = den ? num / den : 0;
++#endif
+     }
+ }
+ static inline s32 interp_value(const Interp* it, s32 y0, s32 y1) {
+diff --git a/runtime/io.c b/runtime/io.c
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -182,23 +182,59 @@
+     if ((stat & 0x20) && g_vcount == lyc) irq_raise(k, IRQ_VCOUNT);
+ }
+ 
++#ifdef __vita__
++#include <psp2/kernel/threadmgr.h>
++#include "../vita/vita_frontend.h"
++
++static int sample_frame;
++static uint64_t sample_2d, sample_arm7, sample_sound;
++static double sample_3d_start;
++extern double g_t3d_ms;
++
++static void vita_profile_new_frame(void) {
++    if (sample_frame)
++        vita_log("Profile frame %llu: 2D %u us, 3D %u us, ARM7 %u us, sound %u us\n",
++                 (unsigned long long)(g_frame - 1), (unsigned)sample_2d,
++                 (unsigned)((g_t3d_ms - sample_3d_start) * 1000),
++                 (unsigned)sample_arm7, (unsigned)sample_sound);
++    sample_frame = g_frame % 300 == 60;
++    if (sample_frame) {
++        sample_2d = sample_arm7 = sample_sound = 0;
++        sample_3d_start = g_t3d_ms;
++    }
++}
++
++#define VITA_TIMED(call, total) do { \
++    if (sample_frame) { \
++        uint64_t start = sceKernelGetSystemTimeWide(); \
++        call; \
++        total += sceKernelGetSystemTimeWide() - start; \
++    } else { call; } \
++} while (0)
++#else
++#define VITA_TIMED(call, total) do { call; } while (0)
++#endif
++
+ void time_advance_lines(uint32_t lines) {
+     while (lines--) {
+         g_subline = 0;
+         if (++g_vcount >= LINES_PER_FRAME) {
+             g_vcount = 0; g_frame++; wfc_frame(); ram_dump_check();
++#ifdef __vita__
++            vita_profile_new_frame();
++#endif
+             if (g_frame_limit && g_frame >= g_frame_limit) rt_exit(0);
+         }
+-        if (g_vcount < 192) gpu_render_line((int)g_vcount);
++        if (g_vcount < 192) VITA_TIMED(gpu_render_line((int)g_vcount), sample_2d);
+         else if (g_vcount == 192) { gpu_frame_done(); gpu3d_vblank(); frontend_frame(); input_update(); }
+         else if (g_vcount == 215) gpu3d_render_start();
+         line_events(&g_c9);
+         line_events(&g_c7);
+         timers_update(&g_c9);
+         timers_update(&g_c7);
+-        sound_advance(CYCLES_PER_LINE);
++        VITA_TIMED(sound_advance(CYCLES_PER_LINE), sample_sound);
+         wifi_advance(CYCLES_PER_LINE);
+-        arm7_run();
++        VITA_TIMED(arm7_run(), sample_arm7);
+     }
+ }
+ 
+diff --git a/runtime/main.c b/runtime/main.c
+--- a/runtime/main.c
++++ b/runtime/main.c
+@@ -12,17 +12,65 @@
+ size_t g_rom_size;
+ extern unsigned long long g_calls_traced;
+ 
++#ifdef __vita__
++#include "../vita/vita_frontend.h"
++static FILE* rom_file;
++static uint8_t rom_header[512];
++static uint8_t rom_cache[32 * 1024];
++static size_t rom_cache_base, rom_cache_size;
++
++static void read_rom_file(size_t offset, void* dest, size_t count) {
++    if (fseek(rom_file, (long)offset, SEEK_SET) ||
++        fread(dest, 1, count, rom_file) != count)
++        rt_fatal("ROM read failed at %zx (%zu bytes)\n", offset, count);
++}
++
++void vita_rom_read(size_t offset, void* dest, size_t count) {
++    if (offset > g_rom_size || count > g_rom_size - offset)
++        rt_fatal("ROM read outside cartridge at %zx (%zu bytes)\n", offset, count);
++    if (count >= sizeof rom_cache) {
++        read_rom_file(offset, dest, count);
++        return;
++    }
++    uint8_t* out = dest;
++    while (count) {
++        if (offset < rom_cache_base || offset - rom_cache_base >= rom_cache_size) {
++            rom_cache_base = offset & ~(sizeof rom_cache - 1);
++            rom_cache_size = g_rom_size - rom_cache_base;
++            if (rom_cache_size > sizeof rom_cache) rom_cache_size = sizeof rom_cache;
++            read_rom_file(rom_cache_base, rom_cache, rom_cache_size);
++        }
++        size_t local = offset - rom_cache_base;
++        size_t take = rom_cache_size - local;
++        if (take > count) take = count;
++        memcpy(out, rom_cache + local, take);
++        out += take;
++        offset += take;
++        count -= take;
++    }
++}
++#endif
++
+ static void load_rom(const char* path) {
+     const uint8_t* shared; size_t n;
+     if (rt_host_rom(&shared, &n)) { g_rom = (uint8_t*)shared; g_rom_size = n; return; }   /* hosted: the host's copy */
+     FILE* f = fopen(path, "rb");
+     if (!f) rt_fatal("cannot open ROM %s\n", path);
+-    fseek(f, 0, SEEK_END);
+-    g_rom_size = (size_t)ftell(f);
+-    fseek(f, 0, SEEK_SET);
++    if (fseek(f, 0, SEEK_END)) rt_fatal("cannot seek ROM\n");
++    long size = ftell(f);
++    if (size < 512 || fseek(f, 0, SEEK_SET)) rt_fatal("invalid ROM size\n");
++    g_rom_size = (size_t)size;
++#ifdef __vita__
++    rom_file = f;
++    vita_rom_read(0, rom_header, sizeof rom_header);
++    if (memcmp(rom_header + 12, "YDQP", 4)) rt_fatal("expected the European ROM (YDQP)\n");
++    g_rom = rom_header;
++    vita_log("Opened European ROM: %u bytes\n", (unsigned)g_rom_size);
++#else
+     g_rom = malloc(g_rom_size);
+     if (fread(g_rom, 1, g_rom_size, f) != g_rom_size) rt_fatal("short read on ROM\n");
+     fclose(f);
++#endif
+ }
+ 
+ static uint32_t rom32(uint32_t off) { uint32_t v; memcpy(&v, g_rom + off, 4); return v; }
+@@ -34,8 +82,16 @@
+ static void boot_firmware(void) {
+     uint32_t a9_rom = rom32(0x20), a9_load = rom32(0x28), a9_size = rom32(0x2C);
+     uint32_t a7_rom = rom32(0x30), a7_load = rom32(0x38), a7_size = rom32(0x3C);
++#ifdef __vita__
++    if (a9_size > MAIN_RAM_SIZE - (a9_load & (MAIN_RAM_SIZE - 1)) ||
++        a7_size > MAIN_RAM_SIZE - (a7_load & (MAIN_RAM_SIZE - 1)))
++        rt_fatal("invalid ARM binary load ranges\n");
++    vita_rom_read(a9_rom, &g_main_ram[a9_load & (MAIN_RAM_SIZE - 1)], a9_size);
++    vita_rom_read(a7_rom, &g_main_ram[a7_load & (MAIN_RAM_SIZE - 1)], a7_size);
++#else
+     memcpy(&g_main_ram[a9_load & (MAIN_RAM_SIZE - 1)], g_rom + a9_rom, a9_size);
+     memcpy(&g_main_ram[a7_load & (MAIN_RAM_SIZE - 1)], g_rom + a7_rom, a7_size);
++#endif
+     memcpy(&g_main_ram[0x027FFE00 & (MAIN_RAM_SIZE - 1)], g_rom, 0x170);   /* cartridge header */
+     uint32_t chip = 0x00003FC2;
+     ram32(0x027FF800, chip); ram32(0x027FF804, chip); ram32(0x027FFC00, chip); ram32(0x027FFC04, chip);
+@@ -98,6 +154,9 @@
+     vram_remap();
+     threads_init();
+     threads_start_arm7(rom32(0x34));
++#ifdef __vita__
++    vita_log("Starting ARM9 at %08x\n", rom32(0x24));
++#endif
+     dispatch_call(&g_arm9, rom32(0x24), 0);
+     LOG_WARN("the game's entry function returned\n");
+     return 0;
+diff --git a/runtime/text.c b/runtime/text.c
+--- a/runtime/text.c
++++ b/runtime/text.c
+@@ -21,7 +21,11 @@
+     g_state = -1;
+     char paths[10][300];
+     int n = 0;
+-    snprintf(paths[n++], 300, "fonts/small.ttf");          /* the game's own (Nunito, as for HD text): the same everywhere */
++#ifdef __vita__
++    snprintf(paths[n++], 300, "app0:fonts/small.ttf");
++#else
++    snprintf(paths[n++], 300, "fonts/small.ttf");
++#endif
+     const char* win = getenv("WINDIR");
+     if (win) {
+         snprintf(paths[n++], 300, "%s\\Fonts\\segoeui.ttf", win);
+diff --git a/runtime/threads.c b/runtime/threads.c
+--- a/runtime/threads.c
++++ b/runtime/threads.c
+@@ -21,7 +21,12 @@
+ #include "coro.h"
+ 
+ #define RESUME_IRQ   0xFFFF0004u   /* our marker: switched out at an interrupt */
++#ifdef __vita__
++#define THREAD_STACK (1u << 20)
++_Noreturn void vita_coro_returned(void) { rt_fatal("A game coroutine returned unexpectedly\n"); }
++#else
+ #define THREAD_STACK (2u << 20)
++#endif
+ #define MAX_THREADS  64
+ 
+ typedef struct Thread {
+@@ -165,7 +170,12 @@
+         *k->cpu = t->cpu;
+     } else {
+         /* first run of this context (or a context re-initialised for reuse) */
+-        if (t) t->alive = 0;
++        if (t) {
++#ifdef __vita__
++            coro_destroy(&t->co);
++#endif
++            t->alive = 0;
++        }
+         t = alloc_thread(ts, ctx);
+         Cpu n = *k->cpu;
+         uint32_t cpsr = b->r32(ctx);
+diff --git a/vita/audio.c b/vita/audio.c
+new file mode 100644
+--- /dev/null
++++ b/vita/audio.c
+@@ -0,0 +1,138 @@
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <psp2/audioout.h>
++#include <psp2/kernel/threadmgr.h>
++#include "nds.h"
++#include "vita_frontend.h"
++
++enum { DS_RATE = 32768, HW_RATE = 48000, GRAIN = 512, BLOCKS = 16, PREROLL = 2 };
++static int16_t queue[BLOCKS][GRAIN * 2];
++static int16_t output[2][GRAIN * 2] __attribute__((aligned(64)));
++static atomic_uint written, consumed;
++static atomic_int running, muted;
++static SceUID worker = -1;
++static int port = -1;
++
++static int playback(SceSize size, void* arg) {
++    (void)size;
++    (void)arg;
++    unsigned read = 0, back = 0, underruns = 0;
++    int playing = 0;
++    int16_t tail[2] = {0, 0};
++    while (atomic_load(&running)) {
++        unsigned ready = atomic_load_explicit(&written, memory_order_acquire);
++        int16_t* block = output[back];
++        int was_playing = playing;
++        if (atomic_load(&muted)) {
++            playing = 0;
++            read = ready;
++        } else if (ready - read >= PREROLL) {
++            playing = 1;
++        }
++        if (playing && read != ready) {
++            memcpy(block, queue[read % BLOCKS], sizeof output[0]);
++            ++read;
++            if (!was_playing) {
++                for (int i = 0; i < 64; ++i)
++                    for (int ch = 0; ch < 2; ++ch)
++                        block[i * 2 + ch] = block[i * 2 + ch] * i / 64;
++            }
++            tail[0] = block[(GRAIN - 1) * 2];
++            tail[1] = block[(GRAIN - 1) * 2 + 1];
++        } else {
++            if (playing && ++underruns % 64 == 0)
++                vita_log("Audio underruns: %u\n", underruns);
++            playing = 0;
++            memset(block, 0, sizeof output[0]);
++            for (int i = 0; i < 64; ++i)
++                for (int ch = 0; ch < 2; ++ch)
++                    block[i * 2 + ch] = tail[ch] * (63 - i) / 64;
++            tail[0] = tail[1] = 0;
++        }
++        atomic_store_explicit(&consumed, read, memory_order_release);
++        int result = sceAudioOutOutput(port, block);
++        if (result < 0) {
++            vita_log("Audio output failed: %08x\n", (unsigned)result);
++            atomic_store(&running, 0);
++        }
++        back ^= 1;
++    }
++    vita_log("Audio underruns: %u\n", underruns);
++    return 0;
++}
++
++void vita_audio_init(void) {
++    port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, GRAIN, HW_RATE, SCE_AUDIO_OUT_MODE_STEREO);
++    if (port < 0) {
++        vita_log("Audio port unavailable: %08x\n", (unsigned)port);
++        return;
++    }
++    worker = sceKernelCreateThread("dq9_audio", playback, 0x10000100, 0x10000, 0, 0x40000, NULL);
++    if (worker < 0)
++        worker = sceKernelCreateThread("dq9_audio", playback, 0x10000100, 0x10000, 0, 0, NULL);
++    int result = worker;
++    if (worker >= 0) {
++        atomic_store(&running, 1);
++        result = sceKernelStartThread(worker, 0, NULL);
++    }
++    if (result < 0) {
++        vita_log("Audio thread unavailable: %08x\n", (unsigned)result);
++        atomic_store(&running, 0);
++        if (worker >= 0) sceKernelDeleteThread(worker);
++        sceAudioOutReleasePort(port);
++        worker = port = -1;
++        return;
++    }
++    vita_log("Audio ready: stereo %u Hz\n", HW_RATE);
++}
++
++void vita_audio_push(void) {
++    static unsigned phase = DS_RATE, fill, write;
++    static int16_t previous[2];
++    if (!atomic_load(&running)) {
++        sound_discard();
++        return;
++    }
++
++    int16_t input[1024];
++    unsigned count;
++    while ((count = sound_read(input, 512)) != 0) {
++        for (unsigned i = 0; i < count; ++i) {
++            const int16_t* next = input + 2 * i;
++            while (phase <= HW_RATE) {
++                int fraction = (int)(phase * 16384 / HW_RATE);
++                unsigned read = atomic_load_explicit(&consumed, memory_order_acquire);
++                if (write - read < BLOCKS) {
++                    int16_t* dest = queue[write % BLOCKS] + fill * 2;
++                    for (int ch = 0; ch < 2; ++ch) {
++                        int delta = next[ch] - previous[ch];
++                        dest[ch] = previous[ch] + delta * fraction / 16384;
++                    }
++                    if (++fill == GRAIN) {
++                        fill = 0;
++                        atomic_store_explicit(&written, ++write, memory_order_release);
++                    }
++                }
++                phase += DS_RATE;
++            }
++            phase -= HW_RATE;
++            previous[0] = next[0];
++            previous[1] = next[1];
++        }
++    }
++}
++
++void vita_audio_mute(int mute) {
++    atomic_store(&muted, mute);
++}
++
++void vita_audio_shutdown(void) {
++    if (worker < 0) return;
++    atomic_store(&running, 0);
++    sceKernelWaitThreadEnd(worker, NULL, NULL);
++    sceKernelDeleteThread(worker);
++    sceAudioOutReleasePort(port);
++    worker = port = -1;
++}
+diff --git a/vita/build.mk b/vita/build.mk
+new file mode 100644
+--- /dev/null
++++ b/vita/build.mk
+@@ -0,0 +1,45 @@
++CC := $(VITASDK)/bin/arm-vita-eabi-gcc
++GEN := build/recomp
++GEN7 := build/recomp7
++OBJ := build/vita-obj
++TARGET := build/dq9-vita-m4-v008
++RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
++  runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
++  runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
++  runtime/sampler.c runtime/session.c runtime/stub_runtime.c \
++  runtime/transmog_items.c runtime/update.c runtime/upnp.c,$(wildcard runtime/*.c))
++RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c) $(OBJ)/vita/coro.o
++GENOBJ := $(patsubst $(GEN)/%.c,$(OBJ)/gen/%.o,$(wildcard $(GEN)/*.c))
++GEN7OBJ := $(patsubst $(GEN7)/%.c,$(OBJ)/gen7/%.o,$(wildcard $(GEN7)/*.c))
++FLAGS := -O1 -fsigned-char -ffp-contract=off -ffunction-sections -fdata-sections -Iruntime
++LIBS := -lSceAudio_stub -lSceCtrl_stub -lSceTouch_stub -lSceDisplay_stub -lScePower_stub -lSceKernelThreadMgr_stub -lSceSysmem_stub -lSceIofilemgr_stub -lm
++OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
++
++$(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.08 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
++
++$(TARGET).self: $(TARGET).elf
++	$(VITASDK)/bin/vita-elf-create $< $(TARGET).velf
++	$(VITASDK)/bin/vita-make-fself -c -s $(TARGET).velf $@
++
++$(TARGET).elf: $(GENOBJ) $(GEN7OBJ) $(RTOBJ) vita/build.mk
++	$(CC) -Wl,--gc-sections,--emit-relocs,-z,nocopyreloc -o $@ $(filter %.o,$^) $(LIBS)
++
++$(OBJ)/gen/%.o: $(GEN)/%.c runtime/cpu.h
++	@mkdir -p $(@D)
++	$(CC) $(FLAGS) -w -I$(GEN) -c $< -o $@
++
++$(OBJ)/gen7/%.o: $(GEN7)/%.c runtime/cpu.h
++	@mkdir -p $(@D)
++	$(CC) $(FLAGS) -w -I$(GEN7) -c $< -o $@
++
++$(OBJ)/%.o: %.c vita/build.mk
++	@mkdir -p $(@D)
++	$(CC) $(FLAGS) -O3 -fno-strict-aliasing -DDQIX_NO_NET -I$(GEN) -MMD -MP -c $< -o $@
++
++-include $(RTOBJ:.o=.d)
++
++$(OBJ)/vita/coro.o: vita/coro.S
++	@mkdir -p $(@D)
++	$(CC) -c $< -o $@
+diff --git a/vita/build.sh b/vita/build.sh
+new file mode 100644
+--- /dev/null
++++ b/vita/build.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++rom=$(realpath "${1:?Usage: bash vita/build.sh /path/to/european/dq9.nds}")
++: "${VITASDK:?Set VITASDK to the VitaSDK installation}"
++cd "$(dirname "$0")/.."
++if [[ $(dd if="$rom" bs=1 skip=12 count=4 status=none) != YDQP ]]; then
++    echo "Expected the European Dragon Quest IX ROM (YDQP)." >&2
++    exit 1
++fi
++
++python3 tools/extract_rom.py "$rom" build/extract
++python3 tools/region.py "$rom" build/extract build/region
++python3 recomp/build.py --extract build/extract --config build/region/arm9 \
++    --out build/recomp --hle build/region/hle.txt --interpret build/region/interpret.txt \
++    --patch build/region/patches.txt --tags build/region/tags.txt --wrap build/region/wrap.txt
++python3 recomp/arm7.py --extract build/extract --out build/recomp7 --hle hle7.txt
++make -f vita/build.mk -j"${JOBS:-6}"
+diff --git a/vita/coro.S b/vita/coro.S
+new file mode 100644
+--- /dev/null
++++ b/vita/coro.S
+@@ -0,0 +1,27 @@
++.syntax unified
++.arm
++.fpu neon
++.text
++.balign 4
++
++.global coro_switch
++.type coro_switch, %function
++coro_switch:
++    push {r4-r11, lr}
++    vpush {d8-d15}
++    str sp, [r0]
++    ldr sp, [r1]
++    vpop {d8-d15}
++    pop {r4-r11, lr}
++    bx lr
++.size coro_switch, .-coro_switch
++
++.global vita_coro_start
++.type vita_coro_start, %function
++vita_coro_start:
++    blx r4
++    bl vita_coro_returned
++    udf #0
++.size vita_coro_start, .-vita_coro_start
++
++.section .note.GNU-stack,"",%progbits
+diff --git a/vita/coro.h b/vita/coro.h
+new file mode 100644
+--- /dev/null
++++ b/vita/coro.h
+@@ -0,0 +1,34 @@
++#pragma once
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nds.h"
++
++typedef struct {
++    uint32_t* sp;
++    void* stack;
++} Coro;
++
++void vita_coro_start(void);
++void coro_switch(Coro* from, Coro* to);
++
++static inline void coro_init_main(Coro* coro) {
++    coro->sp = NULL;
++    coro->stack = NULL;
++}
++
++static inline void coro_create(Coro* coro, void (*fn)(void), size_t bytes) {
++    coro->stack = malloc(bytes);
++    if (!coro->stack) rt_fatal("Cannot allocate coroutine stack\n");
++    uintptr_t top = ((uintptr_t)coro->stack + bytes) & ~(uintptr_t)7;
++    // d8-d15, then r4-r11 and the return address. The trampoline calls r4.
++    coro->sp = (uint32_t*)top - 25;
++    memset(coro->sp, 0, 25 * sizeof *coro->sp);
++    coro->sp[16] = (uint32_t)(uintptr_t)fn;
++    coro->sp[24] = (uint32_t)(uintptr_t)vita_coro_start;
++}
++
++static inline void coro_destroy(Coro* coro) {
++    free(coro->stack);
++    coro_init_main(coro);
++}
+diff --git a/vita/frontend.c b/vita/frontend.c
+new file mode 100644
+--- /dev/null
++++ b/vita/frontend.c
+@@ -0,0 +1,363 @@
++#include <errno.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <psp2/ctrl.h>
++#include <psp2/display.h>
++#include <psp2/io/fcntl.h>
++#include <psp2/io/stat.h>
++#include <psp2/kernel/sysmem.h>
++#include <psp2/kernel/threadmgr.h>
++#include <psp2/power.h>
++#include <psp2/touch.h>
++#include "nds.h"
++#include "frontend.h"
++#include "text.h"
++#include "vita_frontend.h"
++
++#define SAVE_PATH DQ9_DATA "dq9.sav"
++#define LEGACY_SAVE_PATH DQ9_DATA "boot-test.sav"
++#define SETTINGS_PATH DQ9_DATA "dq9-options.cfg"
++enum { WIDTH = 960, HEIGHT = 544, FRAME_BYTES = WIDTH * HEIGHT * 4, DS_W = 256, DS_H = 192 };
++enum { OPTIONS_CHORD = SCE_CTRL_RIGHT | SCE_CTRL_SQUARE, CHEATS_CHORD = SCE_CTRL_LEFT | SCE_CTRL_CIRCLE, EXIT_CHORD = SCE_CTRL_START | SCE_CTRL_SELECT };
++
++typedef struct { int x, y, w, h; } Rect;
++static const struct {
++    const char* name;
++    Rect screens[2];
++} layouts[] = {
++    {"Lado a lado", {{0, 92, 480, 360}, {480, 92, 480, 360}}},
++    {"Apiladas", {{299, 0, 362, 272}, {299, 272, 362, 272}}},
++    {"Superior grande", {{0, 0, 725, 544}, {725, 0, 235, 176}}},
++    {"Táctil grande", {{0, 0, 235, 176}, {235, 0, 725, 544}}},
++    {"Solo superior", {{117, 0, 725, 544}, {0, 0, 0, 0}}},
++};
++enum { LAYOUT_COUNT = sizeof layouts / sizeof layouts[0] };
++static uint32_t* pixels;
++static unsigned back_buffer;
++static unsigned clear_buffers = 3;
++static unsigned layout, resolution, experience, gold;
++static const char* const resolutions[] = { "Nativa Vita", "1x", "2x", "3x", "4x" };
++enum { RESOLUTIONS = sizeof resolutions / sizeof resolutions[0], CHEAT_MODES = 10 };
++static int show_fps;
++static int fps_tenths;
++static unsigned held_menu_buttons;
++static SceTouchPanelInfo touch_panel;
++static SceUID log_fd = -1;
++unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;
++int dqix_main(int argc, char** argv);
++
++void vita_log(const char* fmt, ...) {
++    if (log_fd < 0) return;
++    char line[512];
++    va_list args;
++    va_start(args, fmt);
++    int n = vsnprintf(line, sizeof line, fmt, args);
++    va_end(args);
++    if (n > 0) {
++        size_t size = (size_t)n < sizeof line ? (size_t)n : sizeof line - 1;
++        sceIoWrite(log_fd, line, size);
++    }
++}
++
++static int migrate_save(void) {
++    struct stat status;
++    if (stat(SAVE_PATH, &status) == 0) return 0;
++    if (errno != ENOENT) return -1;
++    if (stat(LEGACY_SAVE_PATH, &status) != 0) return errno == ENOENT ? 0 : -1;
++    int result = sceIoRename(LEGACY_SAVE_PATH, SAVE_PATH);
++    vita_log("Migrating boot-test.sav to dq9.sav: %08x\n", (unsigned)result);
++    return result;
++}
++
++int main(void) {
++    sceIoMkdir(DQ9_DATA, 0777);
++    log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
++    vita_log("DQIX Vita M4 v0.08, European build, ARM9 + ARM7\n");
++    vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
++    if (migrate_save() < 0) {
++        vita_log("Save migration failed. Existing save files were preserved.\n");
++        if (log_fd >= 0) sceIoClose(log_fd);
++        return 1;
++    }
++    char* args[] = { "dqix", DQ9_DATA "dq9.nds", "app0:code", "0", "1", SAVE_PATH, NULL };
++    int result = dqix_main(6, args);
++    vita_log("Game returned %d\n", result);
++    return result;
++}
++
++static void load_settings(void) {
++    FILE* file = fopen(SETTINGS_PATH, "r");
++    if (!file) return;
++    unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
++    int stored_fps = 0;
++    if (fscanf(file, "%u %d %u %u %u", &stored_layout, &stored_fps, &stored_resolution, &xp, &money) >= 2) {
++        layout = stored_layout < LAYOUT_COUNT ? stored_layout : 0;
++        resolution = stored_resolution < RESOLUTIONS ? stored_resolution : 0;
++        show_fps = stored_fps != 0;
++        experience = xp < CHEAT_MODES ? xp : 0;
++        gold = money < CHEAT_MODES ? money : 0;
++        vita_cheats_set(experience, gold);
++    }
++    fclose(file);
++}
++
++static void save_settings(void) {
++    FILE* file = fopen(SETTINGS_PATH, "w");
++    if (!file) return;
++    fprintf(file, "%u %d %u %u %u\n", layout, show_fps, resolution, experience, gold);
++    fclose(file);
++}
++
++void frontend_init(int argc, char** argv) {
++    (void)argc;
++    SceUID display_memory = sceKernelAllocMemBlock("dqix_display", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
++                                                   4 * 1024 * 1024, NULL);
++    void* memory = NULL;
++    if (display_memory < 0 || sceKernelGetMemBlockBase(display_memory, &memory) < 0)
++        rt_fatal("Cannot allocate display buffers (%x)\n", (unsigned)display_memory);
++    pixels = memory;
++    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
++    if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &touch_panel) >= 0)
++        sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
++    load_settings();
++    atexit(frontend_shutdown);
++    vita_audio_init();
++    vita_log("Frontend ready, loading overlays from %s\n", argv[2]);
++}
++
++static SceCtrlData read_pad(void) {
++    SceCtrlData pad = {.lx = 128, .ly = 128};
++    sceCtrlPeekBufferPositive(0, &pad, 1);
++    if ((pad.buttons & EXIT_CHORD) == EXIT_CHORD) rt_exit(0);
++    return pad;
++}
++
++static void read_game_input(SceCtrlData pad) {
++    static const unsigned map[] = {
++        SCE_CTRL_CIRCLE, SCE_CTRL_CROSS, SCE_CTRL_SELECT, SCE_CTRL_START,
++        0, 0, 0, 0,
++        SCE_CTRL_RTRIGGER, SCE_CTRL_LTRIGGER, SCE_CTRL_TRIANGLE, SCE_CTRL_SQUARE
++    };
++    g_fe_keys = 0;
++    for (unsigned i = 0; i < sizeof map / sizeof *map; ++i)
++        if (pad.buttons & map[i]) g_fe_keys |= 1u << i;
++
++    // The DS expects digital directions. The Vita stick supplies them with a dead zone.
++    if (pad.lx > 168) g_fe_keys |= 1u << 4;
++    if (pad.lx < 88)  g_fe_keys |= 1u << 5;
++    if (pad.ly < 88)  g_fe_keys |= 1u << 6;
++    if (pad.ly > 168) g_fe_keys |= 1u << 7;
++    g_fe_touch = 0;
++    Rect rect = layouts[layout].screens[1];
++    if (!rect.w) return;
++    int w = touch_panel.maxDispX - touch_panel.minDispX + 1;
++    int h = touch_panel.maxDispY - touch_panel.minDispY + 1;
++    SceTouchData data;
++    if (w <= 1 || h <= 1 || sceTouchPeek(SCE_TOUCH_PORT_FRONT, &data, 1) <= 0 ||
++        !data.reportNum) return;
++    int x = (data.report[0].x - touch_panel.minDispX) * WIDTH / w - rect.x;
++    int y = (data.report[0].y - touch_panel.minDispY) * HEIGHT / h - rect.y;
++    if (x >= 0 && x < rect.w && y >= 0 && y < rect.h) {
++        g_fe_touch = 1;
++        g_fe_tx = x * DS_W / rect.w;
++        g_fe_ty = y * DS_H / rect.h;
++    }
++}
++
++typedef struct {
++    int x[WIDTH], y[HEIGHT];
++} ScreenMap;
++static ScreenMap screen_map[2];
++
++static void update_screen_maps(void) {
++    // Collapse two nearest-neighbour scaling passes into coordinate tables.
++    int canvas_w = resolution ? DS_W * (int)resolution : WIDTH;
++    int canvas_h = resolution ? (DS_W * HEIGHT / WIDTH) * (int)resolution : HEIGHT;
++    for (int i = 0; i < 2; ++i) {
++        Rect rect = layouts[layout].screens[i];
++        if (!rect.w) continue;
++        int w = (rect.w * canvas_w + WIDTH / 2) / WIDTH;
++        int h = (rect.h * canvas_h + HEIGHT / 2) / HEIGHT;
++        for (int x = 0; x < rect.w; ++x) screen_map[i].x[x] = (x * w / rect.w) * DS_W / w;
++        for (int y = 0; y < rect.h; ++y) screen_map[i].y[y] = (y * h / rect.h) * DS_H / h;
++    }
++}
++
++static void draw_screen(uint32_t* dst, const uint32_t* src, Rect rect, const ScreenMap* map) {
++    if (!rect.w) return;
++    int previous_y = -1;
++    uint32_t row[WIDTH];
++    for (int y = 0; y < rect.h; ++y) {
++        int sy = map->y[y];
++        if (sy != previous_y) {
++            const uint32_t* source_row = src + sy * DS_W;
++            for (int x = 0; x < rect.w; ++x) {
++                uint32_t rgb = source_row[map->x[x]];
++                row[x] = 0xff000000u | ((rgb & 0xff) << 16) |
++                         (rgb & 0xff00) | ((rgb >> 16) & 0xff);
++            }
++            previous_y = sy;
++        }
++        memcpy(dst + (rect.y + y) * WIDTH + rect.x, row, (size_t)rect.w * sizeof *row);
++    }
++}
++
++static uint32_t* draw_game(void) {
++    static unsigned last_layout = LAYOUT_COUNT, last_resolution = RESOLUTIONS;
++    if (last_layout != layout || last_resolution != resolution) {
++        update_screen_maps();
++        last_layout = layout;
++        last_resolution = resolution;
++        clear_buffers = 3;
++    }
++    uint32_t* dst = pixels + back_buffer * (FRAME_BYTES / 4);
++    if (clear_buffers & (1u << back_buffer)) {
++        memset(dst, 0, FRAME_BYTES);
++        clear_buffers &= ~(1u << back_buffer);
++    }
++    for (int screen = 0; screen < 2; ++screen)
++        draw_screen(dst, g_screen[screen], layouts[layout].screens[screen], &screen_map[screen]);
++    return dst;
++}
++
++static void fill_rect(uint32_t* dst, Rect rect, uint32_t color) {
++    for (int y = rect.y; y < rect.y + rect.h; ++y)
++        for (int x = rect.x; x < rect.x + rect.w; ++x)
++            dst[y * WIDTH + x] = color;
++}
++
++static void present(uint32_t* dst) {
++    SceDisplayFrameBuf fb = {sizeof fb, dst, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
++    int result = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
++    if (result < 0) rt_fatal("Display submission failed: %08x\n", (unsigned)result);
++    sceDisplayWaitVblankStart();
++    back_buffer ^= 1;
++}
++
++static unsigned cycle(unsigned value, unsigned count, int left) {
++    return (value + (left ? count - 1 : 1)) % count;
++}
++
++static const char* multiplier(unsigned mode, char* buffer, size_t size) {
++    if (mode == CHEAT_MODES - 1) return "MAX";
++    snprintf(buffer, size, "x%u", 1u << mode);
++    return buffer;
++}
++
++static void draw_menu(uint32_t* dst, int cheats, unsigned selected) {
++    static const char* const options[] = { "Pantallas", "Resolución de salida", "Mostrar FPS" };
++    static const char* const cheat_names[] = { "Experiencia", "Dinero" };
++    char xp[12], money[12];
++    const char* values[] = {layouts[layout].name, resolutions[resolution], show_fps ? "Sí" : "No"};
++    const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
++    fill_rect(dst, (Rect){195, 141, 570, 272}, 0xff241a14);
++    fill_rect(dst, (Rect){211, 205 + (int)selected * 52, 538, 48}, 0xff564137);
++    text_draw(dst, WIDTH, HEIGHT, 219, 152, 35, 0xffffff, cheats ? "Trucos de combate" : "Opciones de DQIX");
++    for (unsigned i = 0; i < (cheats ? 2u : 3u); ++i) {
++        int y = 215 + (int)i * 52;
++        text_draw(dst, WIDTH, HEIGHT, 225, y, 27, 0xffffff, cheats ? cheat_names[i] : options[i]);
++        text_draw(dst, WIDTH, HEIGHT, 515, y, 27, 0xffffff, cheats ? cheat_values[i] : values[i]);
++    }
++    text_draw(dst, WIDTH, HEIGHT, 219, 376, 22, 0xffffff, "Cruceta: ajustar     X: volver");
++}
++
++static void settings_menu(unsigned pad, unsigned chord) {
++    int cheats = chord == CHEATS_CHORD;
++    unsigned rows = cheats ? 2 : 3;
++    vita_audio_mute(1);
++    unsigned selected = 0;
++    unsigned prior = pad;
++    int released = 0;
++    for (;;) {
++        pad = read_pad().buttons;
++        unsigned pressed = pad & ~prior;
++        if (!(pad & chord)) released = 1;
++        if ((pressed & (SCE_CTRL_CROSS | SCE_CTRL_START)) ||
++            (released && (pad & chord) == chord)) break;
++        if (pressed & (SCE_CTRL_UP | SCE_CTRL_DOWN))
++            selected = cycle(selected, rows, pressed & SCE_CTRL_UP);
++        if (released && (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))) {
++            int left = (pressed & SCE_CTRL_LEFT) != 0;
++            if (cheats) {
++                unsigned* mode = selected ? &gold : &experience;
++                *mode = cycle(*mode, CHEAT_MODES, left);
++            } else if (selected == 0) {
++                layout = cycle(layout, LAYOUT_COUNT, left);
++            } else if (selected == 1) {
++                resolution = cycle(resolution, RESOLUTIONS, left);
++            } else {
++                show_fps = !show_fps;
++            }
++        }
++        prior = pad;
++        uint32_t* dst = draw_game();
++        draw_menu(dst, cheats, selected);
++        clear_buffers |= 1u << back_buffer;
++        present(dst);
++    }
++    vita_cheats_set(experience, gold);
++    save_settings();
++    clear_buffers = 3;
++    vita_audio_mute(0);
++}
++
++static void fps_update(int reset) {
++    static uint64_t start;
++    static unsigned frames;
++    uint64_t now = sceKernelGetSystemTimeWide();
++    if (reset || !start) {
++        start = now;
++        frames = 0;
++        return;
++    }
++    ++frames;
++    uint64_t elapsed = now - start;
++    if (elapsed < 1000000) return;
++    fps_tenths = (int)((uint64_t)frames * 10000000 / elapsed);
++    if (g_frame < 310 || g_frame % 300 < frames)
++        vita_log("Frame %llu: %d.%d FPS\n", (unsigned long long)g_frame,
++                 fps_tenths / 10, fps_tenths % 10);
++    start = now;
++    frames = 0;
++}
++
++void frontend_frame(void) {
++    if (g_frame == 0 || g_frame == 1 || g_frame == 60 || g_frame == 300)
++        vita_log("VBlank at frame %llu\n", (unsigned long long)g_frame);
++    SceCtrlData pad = read_pad();
++    unsigned chord = (pad.buttons & OPTIONS_CHORD) == OPTIONS_CHORD ? OPTIONS_CHORD :
++                     (pad.buttons & CHEATS_CHORD) == CHEATS_CHORD ? CHEATS_CHORD : 0;
++    if (chord && !held_menu_buttons && text_ready()) {
++        settings_menu(pad.buttons, chord);
++        held_menu_buttons = chord | SCE_CTRL_CROSS | SCE_CTRL_START;
++        pad = (SceCtrlData){.lx = 128, .ly = 128};
++        fps_update(1);
++    } else {
++        held_menu_buttons &= pad.buttons;
++        pad.buttons &= ~held_menu_buttons;
++    }
++    read_game_input(pad);
++    vita_cheats_frame();
++    uint64_t start = g_frame % 300 == 60 ? sceKernelGetSystemTimeWide() : 0;
++    vita_audio_push();
++    fps_update(0);
++    uint32_t* dst = draw_game();
++    if (show_fps) {
++        char label[32];
++        snprintf(label, sizeof label, "%d.%d FPS", fps_tenths / 10, fps_tenths % 10);
++        fill_rect(dst, (Rect){8, 8, 105, 28}, 0xff171717);
++        text_draw(dst, WIDTH, HEIGHT, 14, 11, 23, 0xffffff, label);
++    }
++    uint64_t ready = start ? sceKernelGetSystemTimeWide() : 0;
++    present(dst);
++    if (start)
++        vita_log("Frontend: audio/copy %u us, display wait %u us\n",
++                 (unsigned)(ready - start), (unsigned)(sceKernelGetSystemTimeWide() - ready));
++}
++
++void frontend_shutdown(void) {
++    vita_audio_shutdown();
++}
+diff --git a/vita/offline.c b/vita/offline.c
+new file mode 100644
+--- /dev/null
++++ b/vita/offline.c
+@@ -0,0 +1,35 @@
++#include "air.h"
++#include "session.h"
++#include "nds.h"
++
++int session_hidden(void) { return 0; }
++int session_running(void) { return 0; }
++int session_requested(void) { return 0; }
++void session_pre_boot(int argc, char** argv) {}
++void session_boot(void) {}
++uint32_t session_frame_input(uint64_t frame, uint32_t local) { return local; }
++
++uint32_t session_pack(uint16_t keys, int touch, int x, int y) {
++    if (x < 0) x = 0;
++    if (x > 255) x = 255;
++    if (y < 0) y = 0;
++    if (y > 255) y = 255;
++    return (uint32_t)(keys & 0x1FFF) | (touch ? 1u << 13 : 0) | (touch ? (uint32_t)x << 14 | (uint32_t)y << 22 : 0);
++}
++void session_unpack(uint32_t v, uint16_t* keys, int* touch, int* x, int* y) {
++    *keys = (uint16_t)(v & 0x1FFF);
++    *touch = (v >> 13) & 1;
++    if (*touch) { *x = (int)((v >> 14) & 0xFF); *y = (int)((v >> 22) & 0xFF); }
++}
++
++void air_init_from_env(void) {}
++int air_active(void) { return 0; }
++int air_index(void) { return 0; }
++void air_reach(uint64_t tick, int listening) {}
++void air_send(uint64_t tick, int kind, int aid, uint32_t id, const uint8_t* data, int len) {}
++int air_recv(uint64_t now, AirFrame* out) { return 0; }
++void air_skip(uint64_t now) {}
++int air_take_reply(uint64_t now, uint32_t id, int aid, AirFrame* out) { return 0; }
++void air_leave_now(void) {}
++void music_mix(int32_t* left, int32_t* right) {}
++void music_pxi(uint32_t command) {}
+diff --git a/vita/vita_frontend.h b/vita/vita_frontend.h
+new file mode 100644
+--- /dev/null
++++ b/vita/vita_frontend.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#define DQ9_DATA "ux0:data/dq9/"
++void vita_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
++void vita_audio_init(void);
++void vita_audio_push(void);
++void vita_audio_mute(int mute);
++void vita_audio_shutdown(void);
++void vita_cheats_set(unsigned xp, unsigned gold);
++void vita_cheats_frame(void);
