@@ -1,0 +1,120 @@
+diff --git a/vita/build.mk b/vita/build.mk
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v013
++TARGET := build/dq9-vita-m5-v014
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -21,7 +21,7 @@
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.13 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.14 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -80,7 +80,7 @@
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.13, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.14, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+diff --git a/vita/gpu.c b/vita/gpu.c
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -1,3 +1,4 @@
++#include <arm_neon.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -540,11 +541,35 @@
+ 
+ typedef struct {
+     unsigned layer_uploads, bytes, fallback_screens, composed, reused, direct;
++    int sample;
++    uint64_t compare_us;
+ } UploadStats;
+ 
+ typedef struct {
+     int fallback, has_3d, changed;
+ } LayerUpdate;
++
++static int same_words(const uint32_t* a, const uint32_t* b, size_t count) {
++    for (; count >= 16; a += 16, b += 16, count -= 16) {
++        uint32x4_t d0 = veorq_u32(vld1q_u32(a), vld1q_u32(b));
++        uint32x4_t d1 = veorq_u32(vld1q_u32(a + 4), vld1q_u32(b + 4));
++        uint32x4_t d2 = veorq_u32(vld1q_u32(a + 8), vld1q_u32(b + 8));
++        uint32x4_t d3 = veorq_u32(vld1q_u32(a + 12), vld1q_u32(b + 12));
++        uint32x4_t diff = vorrq_u32(vorrq_u32(d0, d1), vorrq_u32(d2, d3));
++        uint32x2_t merged = vorr_u32(vget_low_u32(diff), vget_high_u32(diff));
++        if (vget_lane_u64(vreinterpret_u64_u32(merged), 0)) return 0;
++    }
++    for (size_t i = 0; i < count; ++i)
++        if (a[i] != b[i]) return 0;
++    return 1;
++}
++
++static int cached_equal(UploadStats* stats, const uint32_t* a, const uint32_t* b, size_t bytes) {
++    uint64_t start = stats->sample ? sceKernelGetSystemTimeWide() : 0;
++    int equal = same_words(a, b, bytes / sizeof *a);
++    if (stats->sample) stats->compare_us += sceKernelGetSystemTimeWide() - start;
++    return equal;
++}
+ 
+ static LayerUpdate upload_layers(int engine, UploadStats* stats) {
+     const size_t layer_bytes = sizeof cached_layers[engine][0];
+@@ -557,10 +582,10 @@
+     }
+ 
+     for (unsigned layer = 0; layer < VITA_LAYER_COUNT; ++layer) {
+-        const void* src = g_vita_layers[engine][layer];
+-        void* cache = cached_layers[engine][layer];
++        const uint32_t* src = g_vita_layers[engine][layer][0];
++        uint32_t* cache = cached_layers[engine][layer][0];
+         unsigned bit = 1u << layer;
+-        if ((layers_valid[engine] & bit) && memcmp(cache, src, layer_bytes) == 0) continue;
++        if ((layers_valid[engine] & bit) && cached_equal(stats, cache, src, layer_bytes)) continue;
+         bind_texture(0, layers[engine]);
+         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (int)layer * DS_H, DS_W, DS_H,
+                         GL_RGBA, GL_UNSIGNED_BYTE, src);
+@@ -572,7 +597,7 @@
+     }
+ 
+     const size_t reg_bytes = sizeof cached_regs[engine];
+-    if (!regs_valid[engine] || memcmp(cached_regs[engine], regs, reg_bytes) != 0) {
++    if (!regs_valid[engine] || !cached_equal(stats, cached_regs[engine][0], regs[0], reg_bytes)) {
+         upload(line_regs[engine], VITA_LINE_REGS, DS_H, GL_RGBA, regs);
+         memcpy(cached_regs[engine], regs, reg_bytes);
+         regs_valid[engine] = 1;
+@@ -641,7 +666,7 @@
+     glEnableVertexAttribArray(0);
+     glEnableVertexAttribArray(1);
+     int a = a_on_top ? 0 : 1;
+-    UploadStats stats = {0};
++    UploadStats stats = {.sample = sample};
+     ScreenDraw draws[2] = {{0}};
+     for (int i = 0; lcd_on && i < 2; ++i) {
+         if (rect[i].w) draws[i] = prepare_screen(i, i != a, &stats);
+@@ -677,8 +702,8 @@
+         vita_log("GPU f%llu: %u KiB, %u layers changed, %u fallback screens, compose %u reuse %u direct %u\n",
+                  (unsigned long long)g_frame, stats.bytes / 1024, stats.layer_uploads,
+                  stats.fallback_screens, stats.composed, stats.reused, stats.direct);
+-        vita_log("GPU timing: prepare %u us, draw submission %u us, swap %u us\n",
+-                 (unsigned)(prepared - start), (unsigned)(submitted - prepared),
++        vita_log("GPU timing: prepare %u us (compare %u us), draw submission %u us, swap %u us\n",
++                 (unsigned)(prepared - start), (unsigned)stats.compare_us, (unsigned)(submitted - prepared),
+                  (unsigned)(swapped - submitted));
+     }
+ }
