@@ -1,0 +1,176 @@
+diff --git a/runtime/threads.c b/runtime/threads.c
+--- a/runtime/threads.c
++++ b/runtime/threads.c
+@@ -21,12 +21,7 @@
+ #include "coro.h"
+ 
+ #define RESUME_IRQ   0xFFFF0004u   /* our marker: switched out at an interrupt */
+-#ifdef __vita__
+-#define THREAD_STACK (1u << 20)
+-_Noreturn void vita_coro_returned(void) { rt_fatal("A game coroutine returned unexpectedly\n"); }
+-#else
+ #define THREAD_STACK (2u << 20)
+-#endif
+ #define MAX_THREADS  64
+ 
+ typedef struct Thread {
+@@ -170,12 +165,7 @@
+         *k->cpu = t->cpu;
+     } else {
+         /* first run of this context (or a context re-initialised for reuse) */
+-        if (t) {
+-#ifdef __vita__
+-            coro_destroy(&t->co);
+-#endif
+-            t->alive = 0;
+-        }
++        if (t) t->alive = 0;
+         t = alloc_thread(ts, ctx);
+         Cpu n = *k->cpu;
+         uint32_t cpsr = b->r32(ctx);
+diff --git a/vita/build.mk b/vita/build.mk
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -2,13 +2,13 @@
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m4-v008
++TARGET := build/dq9-vita-m4-v009
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+   runtime/sampler.c runtime/session.c runtime/stub_runtime.c \
+   runtime/transmog_items.c runtime/update.c runtime/upnp.c,$(wildcard runtime/*.c))
+-RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c) $(OBJ)/vita/coro.o
++RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c)
+ GENOBJ := $(patsubst $(GEN)/%.c,$(OBJ)/gen/%.o,$(wildcard $(GEN)/*.c))
+ GEN7OBJ := $(patsubst $(GEN7)/%.c,$(OBJ)/gen7/%.o,$(wildcard $(GEN7)/*.c))
+ FLAGS := -O1 -fsigned-char -ffp-contract=off -ffunction-sections -fdata-sections -Iruntime
+@@ -16,7 +16,7 @@
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.08 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.09 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+@@ -39,7 +39,3 @@
+ 	$(CC) $(FLAGS) -O3 -fno-strict-aliasing -DDQIX_NO_NET -I$(GEN) -MMD -MP -c $< -o $@
+ 
+ -include $(RTOBJ:.o=.d)
+-
+-$(OBJ)/vita/coro.o: vita/coro.S
+-	@mkdir -p $(@D)
+-	$(CC) -c $< -o $@
+diff --git a/vita/coro.S b/vita/coro.S
+deleted file mode 100644
+--- a/vita/coro.S
++++ /dev/null
+@@ -1,27 +0,0 @@
+-.syntax unified
+-.arm
+-.fpu neon
+-.text
+-.balign 4
+-
+-.global coro_switch
+-.type coro_switch, %function
+-coro_switch:
+-    push {r4-r11, lr}
+-    vpush {d8-d15}
+-    str sp, [r0]
+-    ldr sp, [r1]
+-    vpop {d8-d15}
+-    pop {r4-r11, lr}
+-    bx lr
+-.size coro_switch, .-coro_switch
+-
+-.global vita_coro_start
+-.type vita_coro_start, %function
+-vita_coro_start:
+-    blx r4
+-    bl vita_coro_returned
+-    udf #0
+-.size vita_coro_start, .-vita_coro_start
+-
+-.section .note.GNU-stack,"",%progbits
+diff --git a/vita/coro.h b/vita/coro.h
+--- a/vita/coro.h
++++ b/vita/coro.h
+@@ -1,34 +1,41 @@
+ #pragma once
+-#include <stdint.h>
+-#include <stdlib.h>
+-#include <string.h>
++#include <psp2/kernel/threadmgr.h>
+ #include "nds.h"
+ 
+ typedef struct {
+-    uint32_t* sp;
+-    void* stack;
++    SceUID sem;
++    SceUID thread;
++    void (*fn)(void);
+ } Coro;
+ 
+-void vita_coro_start(void);
+-void coro_switch(Coro* from, Coro* to);
++static inline void coro_check(int result, const char* operation) {
++    if (result < 0)
++        rt_fatal("Coroutine %s failed: %08x\n", operation, (unsigned)result);
++}
++
++static int coro_entry(SceSize size, void* arg) {
++    (void)size;
++    Coro* coro = *(Coro**)arg;
++    coro_check(sceKernelWaitSema(coro->sem, 1, NULL), "initial wait");
++    coro->fn();
++    return 0;
++}
+ 
+ static inline void coro_init_main(Coro* coro) {
+-    coro->sp = NULL;
+-    coro->stack = NULL;
++    coro->thread = -1;
++    coro->sem = sceKernelCreateSema("dq9_coro", 0, 0, 1, NULL);
++    coro_check(coro->sem, "semaphore creation");
+ }
+ 
+-static inline void coro_create(Coro* coro, void (*fn)(void), size_t bytes) {
+-    coro->stack = malloc(bytes);
+-    if (!coro->stack) rt_fatal("Cannot allocate coroutine stack\n");
+-    uintptr_t top = ((uintptr_t)coro->stack + bytes) & ~(uintptr_t)7;
+-    // d8-d15, then r4-r11 and the return address. The trampoline calls r4.
+-    coro->sp = (uint32_t*)top - 25;
+-    memset(coro->sp, 0, 25 * sizeof *coro->sp);
+-    coro->sp[16] = (uint32_t)(uintptr_t)fn;
+-    coro->sp[24] = (uint32_t)(uintptr_t)vita_coro_start;
++static inline void coro_create(Coro* coro, void (*fn)(void), size_t stack) {
++    coro_init_main(coro);
++    coro->fn = fn;
++    coro->thread = sceKernelCreateThread("dq9_coro", coro_entry, 0x10000100, stack, 0, 0, NULL);
++    coro_check(coro->thread, "thread creation");
++    coro_check(sceKernelStartThread(coro->thread, sizeof coro, &coro), "thread start");
+ }
+ 
+-static inline void coro_destroy(Coro* coro) {
+-    free(coro->stack);
+-    coro_init_main(coro);
++static inline void coro_switch(Coro* from, Coro* to) {
++    coro_check(sceKernelSignalSema(to->sem, 1), "signal");
++    coro_check(sceKernelWaitSema(from->sem, 1, NULL), "wait");
+ }
+diff --git a/vita/frontend.c b/vita/frontend.c
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -75,7 +75,7 @@
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M4 v0.08, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M4 v0.09, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
