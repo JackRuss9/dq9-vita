@@ -17,10 +17,11 @@ git apply ../dq9-vita/patches/dqix-vita-v008.patch
 git apply ../dq9-vita/patches/dqix-vita-v009-fix.patch
 git apply ../dq9-vita/patches/dqix-vita-v010-textures.patch
 git apply ../dq9-vita/patches/dqix-vita-v011-gpu.patch
+git apply ../dq9-vita/patches/dqix-vita-v012-uploads.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-Install `build/dq9-vita-m5-v011.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m5-v012.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
@@ -33,7 +34,7 @@ An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
 The experimental GPU renderer rasterizes 3D at the selected resolution and mixes both screens’ layers through VitaGL. The CPU still decodes DS tile and sprite data and handles framebuffer captures. Fog, edge marking, wireframe and shadow polygons are pending in the GPU backend. The software renderer draws at DS resolution.
 
-The GPU path uses the console’s `libshacccg.suprx`. Hold L during startup to force the software graphics path. The log records sampled CPU, audio and graphics timings. Start at 1x for performance comparisons.
+The GPU path uses the console’s `libshacccg.suprx`. Hold L during startup to force the software graphics path. The log records sampled CPU, audio and graphics timings, GPU upload sizes and the core running the audio output thread. Start at 1x for performance comparisons.
 
 The [Vita patch](patches/dqix-vita-v008.patch) is provided under the upstream
 [GPLv3 license](LICENSES/GPL-3.0.txt). This repository carries the source patch
