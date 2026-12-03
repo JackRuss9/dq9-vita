@@ -19,10 +19,11 @@ git apply ../dq9-vita/patches/dqix-vita-v010-textures.patch
 git apply ../dq9-vita/patches/dqix-vita-v011-gpu.patch
 git apply ../dq9-vita/patches/dqix-vita-v012-uploads.patch
 git apply ../dq9-vita/patches/dqix-vita-v013-compositor.patch
+git apply ../dq9-vita/patches/dqix-vita-v014-neon.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-Install `build/dq9-vita-m5-v013.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m5-v014.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
