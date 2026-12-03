@@ -6,7 +6,7 @@ It generates both CPUs' code and extracts overlays from your own cartridge dump.
 
 ## Build
 
-Install VitaSDK, GNU Make, Python 3 and PyYAML. Set `VITASDK` to the SDK installation and run:
+Install VitaSDK, GNU Make, Python 3 and PyYAML. Set `VITASDK` to the SDK installation. Set `VITA_GL_PREFIX` to the VitaGL dependency prefix containing `include/vitaGL.h` and libraries for VitaGL, vitaShaRK, SceShaccCgExt and math-neon. The prefix built by `port/vita/deps.sh` in [sm64ds-vita](https://github.com/JackRuss9/sm64ds-vita) is compatible.
 
 ```sh
 git clone https://github.com/JackRuss9/dq9-vita.git
@@ -16,10 +16,11 @@ git checkout 65fe2b5b2693741044d84fe27a731dcd510936de
 git apply ../dq9-vita/patches/dqix-vita-v008.patch
 git apply ../dq9-vita/patches/dqix-vita-v009-fix.patch
 git apply ../dq9-vita/patches/dqix-vita-v010-textures.patch
+git apply ../dq9-vita/patches/dqix-vita-v011-gpu.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-Install `build/dq9-vita-m4-v010.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m5-v011.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
@@ -30,9 +31,9 @@ An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 - D-pad Left + Circle opens the experience and gold multipliers.
 - Start + Select exits.
 
-The scale control changes the display canvas. The software renderer still draws
-at DS resolution. The log records sampled CPU, audio and rendering timings for
-performance testing on hardware.
+The experimental GPU renderer rasterizes 3D at the selected resolution and mixes both screens’ layers through VitaGL. The CPU still decodes DS tile and sprite data and handles framebuffer captures. Fog, edge marking, wireframe and shadow polygons are pending in the GPU backend. The software renderer draws at DS resolution.
+
+The GPU path uses the console’s `libshacccg.suprx`. Hold L during startup to force the software graphics path. The log records sampled CPU, audio and graphics timings. Start at 1x for performance comparisons.
 
 The [Vita patch](patches/dqix-vita-v008.patch) is provided under the upstream
 [GPLv3 license](LICENSES/GPL-3.0.txt). This repository carries the source patch
