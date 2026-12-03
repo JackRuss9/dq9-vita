@@ -1,0 +1,293 @@
+diff --git a/vita/build.mk b/vita/build.mk
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v012
++TARGET := build/dq9-vita-m5-v013
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -21,7 +21,7 @@
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.12 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.13 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -80,7 +80,7 @@
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.12, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.13, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+diff --git a/vita/gpu.c b/vita/gpu.c
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -2,6 +2,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <psp2/io/stat.h>
++#include <psp2/kernel/threadmgr.h>
+ #include <vitaGL.h>
+ #include "nds.h"
+ #include "gpu.h"
+@@ -13,6 +14,11 @@
+ static int wanted_w = DS_W, wanted_h = DS_H;
+ static GLuint prog_poly, prog_screen, prog_mix, fbo, depth, rt, screen[2], overlay_tex;
+ static GLuint layers[2], line_regs[2];
++static GLuint compose_tex[2], compose_fbo[2];
++static int compose_available[2], compose_valid[2];
++static unsigned compose_scene[2], scene_stamp;
++static int scene_empty;
++static uint32_t last_empty_color;
+ static uint32_t cached_layers[2][VITA_LAYER_COUNT][DS_H][DS_W];
+ static uint32_t cached_regs[2][DS_H][VITA_LINE_REGS];
+ static unsigned layers_valid[2];
+@@ -23,7 +29,6 @@
+ static uint32_t clear_color, clear_depth;
+ static unsigned disp3d, alpha_ref, epoch;
+ static GLuint toon_tex, white_tex;
+-static GLint mix_premultiplied;
+ static uint8_t toon_pixels[32 * 4];
+ static uint8_t* decoded;
+ static unsigned tex_bytes;
+@@ -261,7 +266,14 @@
+     for (int i = 0; i < 2; ++i) {
+         layers[i] = make_texture(DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA, NULL);
+         line_regs[i] = make_texture(VITA_LINE_REGS, DS_H, GL_RGBA, NULL);
+-    }
++        compose_tex[i] = make_texture(DS_W, DS_H, GL_RGBA, NULL);
++        glGenFramebuffers(1, &compose_fbo[i]);
++        glBindFramebuffer(GL_FRAMEBUFFER, compose_fbo[i]);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compose_tex[i], 0);
++        compose_available[i] = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    vita_log("GPU composition cache: A %d, B %d\n", compose_available[0], compose_available[1]);
+     toon_tex = make_texture(32, 1, GL_RGBA, NULL);
+     decoded = malloc(1024 * 1024 * 4);
+     if (!decoded || !render_target(DS_W, DS_H)) return 0;
+@@ -416,6 +428,10 @@
+ static int has_frame;
+ 
+ static void render(const Frame3D* frame) {
++    // An empty 3D list only contributes its clear color. Keep the existing surface.
++    if (has_frame && scene_empty && !frame->n && last_empty_color == clear_color &&
++        premultiplied == ((disp3d & 8) != 0) && rt_w == wanted_w && rt_h == wanted_h)
++        return;
+     has_frame = 0;
+     if (!render_target(wanted_w, wanted_h) && !render_target(DS_W, DS_H)) return;
+     ++epoch;
+@@ -477,6 +493,9 @@
+     glDisableVertexAttribArray(2);
+     glDepthMask(GL_TRUE);
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    scene_empty = frame->n == 0;
++    last_empty_color = clear_color;
++    ++scene_stamp;
+     has_frame = 1;
+ }
+ 
+@@ -505,10 +524,7 @@
+     }
+ }
+ 
+-static void quad(GLuint texture, VitaRect r) {
+-    if (!r.w || !r.h) return;
+-    const float x0 = r.x / 480.0f - 1, x1 = (r.x + r.w) / 480.0f - 1;
+-    const float y0 = 1 - r.y / 272.0f, y1 = 1 - (r.y + r.h) / 272.0f;
++static void quad_clip(GLuint texture, float x0, float y0, float x1, float y1) {
+     const float pos[] = {x0,y0, x1,y0, x0,y1, x1,y1};
+     const float uv[] = {0,0, 1,0, 0,1, 1,1};
+     bind_texture(0, texture);
+@@ -517,19 +533,27 @@
+     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+ }
+ 
++static void quad(GLuint texture, VitaRect r) {
++    quad_clip(texture, r.x / 480.0f - 1, 1 - r.y / 272.0f,
++              (r.x + r.w) / 480.0f - 1, 1 - (r.y + r.h) / 272.0f);
++}
++
+ typedef struct {
+-    unsigned layer_uploads, bytes, fallback_screens;
++    unsigned layer_uploads, bytes, fallback_screens, composed, reused, direct;
+ } UploadStats;
+ 
+-static int upload_layers(int engine, UploadStats* stats) {
++typedef struct {
++    int fallback, has_3d, changed;
++} LayerUpdate;
++
++static LayerUpdate upload_layers(int engine, UploadStats* stats) {
+     const size_t layer_bytes = sizeof cached_layers[engine][0];
+     const uint32_t (*regs)[VITA_LINE_REGS] = g_vita_line_regs[engine];
+-    int needs_fallback = 0;
++    LayerUpdate update = {0};
+     for (int y = 0; y < DS_H; ++y) {
+-        if (!(regs[y][0] >> 24)) {
+-            needs_fallback = 1;
+-            break;
+-        }
++        unsigned mode = regs[y][0] >> 24;
++        update.fallback |= mode == 0;
++        update.has_3d |= mode == 2;
+     }
+ 
+     for (unsigned layer = 0; layer < VITA_LAYER_COUNT; ++layer) {
+@@ -543,6 +567,7 @@
+         memcpy(cache, src, layer_bytes);
+         layers_valid[engine] |= bit;
+         ++stats->layer_uploads;
++        update.changed = 1;
+         stats->bytes += layer_bytes;
+     }
+ 
+@@ -551,44 +576,87 @@
+         upload(line_regs[engine], VITA_LINE_REGS, DS_H, GL_RGBA, regs);
+         memcpy(cached_regs[engine], regs, reg_bytes);
+         regs_valid[engine] = 1;
++        update.changed = 1;
+         stats->bytes += reg_bytes;
+     }
+-    return needs_fallback;
++    return update;
++}
++
++static void bind_compositor(int engine) {
++    bind_texture(1, layers[engine]);
++    bind_texture(2, line_regs[engine]);
++    bind_texture(3, rt);
++    glUseProgram(prog_mix);
++    glUniform1f(mix_premultiplied, (float)premultiplied);
++}
++
++typedef struct {
++    GLuint texture;
++    int direct;
++} ScreenDraw;
++
++static ScreenDraw prepare_screen(int screen_index, int engine, UploadStats* stats) {
++    if (!g_vita_layer_frame || !has_frame) {
++        compose_valid[engine] = 0;
++        upload(screen[screen_index], DS_W, DS_H, GL_BGRA, g_screen[screen_index]);
++        ++stats->fallback_screens;
++        stats->bytes += sizeof g_screen[screen_index];
++        return (ScreenDraw){screen[screen_index], 0};
++    }
++
++    LayerUpdate update = upload_layers(engine, stats);
++    if (update.fallback) {
++        upload(screen[screen_index], DS_W, DS_H, GL_BGRA, g_screen[screen_index]);
++        ++stats->fallback_screens;
++        stats->bytes += sizeof g_screen[screen_index];
++    }
++    // Preserve the full resolution of geometry when the 3D target exceeds the DS grid.
++    if (!compose_available[engine] || (update.has_3d && !scene_empty && (rt_w != DS_W || rt_h != DS_H))) {
++        compose_valid[engine] = 0;
++        ++stats->direct;
++        return (ScreenDraw){screen[screen_index], 1};
++    }
++    unsigned scene = update.has_3d ? scene_stamp : 0;
++    if (!compose_valid[engine] || update.changed || update.fallback || compose_scene[engine] != scene) {
++        glBindFramebuffer(GL_FRAMEBUFFER, compose_fbo[engine]);
++        glViewport(0, 0, DS_W, DS_H);
++        bind_compositor(engine);
++        quad_clip(screen[screen_index], -1, -1, 1, 1);
++        compose_valid[engine] = 1;
++        compose_scene[engine] = scene;
++        ++stats->composed;
++    } else {
++        ++stats->reused;
++    }
++    return (ScreenDraw){compose_tex[engine], 0};
+ }
+ 
+ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+                       const uint32_t* overlay, VitaRect overlay_rect) {
+-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+-    glViewport(0, 0, DISPLAY_W, DISPLAY_H);
+-    glClearColor(0, 0, 0, 1);
+-    glClear(GL_COLOR_BUFFER_BIT);
++    static uint64_t last_sample = UINT64_MAX;
++    int sample = g_frame != last_sample && g_frame % 300 == 60;
++    uint64_t start = sample ? sceKernelGetSystemTimeWide() : 0;
+     glDisable(GL_DEPTH_TEST);
+     glDisable(GL_BLEND);
+     glEnableVertexAttribArray(0);
+     glEnableVertexAttribArray(1);
+     int a = a_on_top ? 0 : 1;
+     UploadStats stats = {0};
+-    if (lcd_on) {
+-        for (int i = 0; i < 2; ++i) {
+-            if (!rect[i].w) continue;
+-            int mix = g_vita_layer_frame && has_frame;
+-            int engine = i != a;
+-            if (!mix || upload_layers(engine, &stats)) {
+-                upload(screen[i], DS_W, DS_H, GL_BGRA, g_screen[i]);
+-                ++stats.fallback_screens;
+-                stats.bytes += sizeof g_screen[i];
+-            }
+-            if (mix) {
+-                bind_texture(1, layers[engine]);
+-                bind_texture(2, line_regs[engine]);
+-                bind_texture(3, rt);
+-                glUseProgram(prog_mix);
+-                glUniform1f(mix_premultiplied, (float)premultiplied);
+-            } else {
+-                glUseProgram(prog_screen);
+-            }
+-            quad(screen[i], rect[i]);
+-        }
++    ScreenDraw draws[2] = {{0}};
++    for (int i = 0; lcd_on && i < 2; ++i) {
++        if (rect[i].w) draws[i] = prepare_screen(i, i != a, &stats);
++    }
++
++    uint64_t prepared = sample ? sceKernelGetSystemTimeWide() : 0;
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    glViewport(0, 0, DISPLAY_W, DISPLAY_H);
++    glClearColor(0, 0, 0, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    for (int i = 0; i < 2; ++i) {
++        if (!draws[i].texture) continue;
++        if (draws[i].direct) bind_compositor(i != a);
++        else glUseProgram(prog_screen);
++        quad(draws[i].texture, rect[i]);
+     }
+     if (overlay) {
+         if (overlay_rect.w != overlay_w || overlay_rect.h != overlay_h) {
+@@ -601,12 +669,16 @@
+         glUseProgram(prog_screen);
+         quad(overlay_tex, overlay_rect);
+     }
++    uint64_t submitted = sample ? sceKernelGetSystemTimeWide() : 0;
+     vglSwapBuffers(GL_FALSE);
+-    static uint64_t last_sample = UINT64_MAX;
+-    if (g_frame != last_sample && g_frame % 300 == 60) {
++    if (sample) {
++        uint64_t swapped = sceKernelGetSystemTimeWide();
+         last_sample = g_frame;
+-        vita_log("GPU uploads f%llu: %u KiB, %u layers changed, %u fallback screens\n",
++        vita_log("GPU f%llu: %u KiB, %u layers changed, %u fallback screens, compose %u reuse %u direct %u\n",
+                  (unsigned long long)g_frame, stats.bytes / 1024, stats.layer_uploads,
+-                 stats.fallback_screens);
+-    }
+-}
++                 stats.fallback_screens, stats.composed, stats.reused, stats.direct);
++        vita_log("GPU timing: prepare %u us, draw submission %u us, swap %u us\n",
++                 (unsigned)(prepared - start), (unsigned)(submitted - prepared),
++                 (unsigned)(swapped - submitted));
++    }
++}
