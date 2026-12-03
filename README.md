@@ -14,10 +14,11 @@ git clone https://github.com/sackchief/dqix-enhanced.git
 cd dqix-enhanced
 git checkout 65fe2b5b2693741044d84fe27a731dcd510936de
 git apply ../dq9-vita/patches/dqix-vita-v008.patch
+git apply ../dq9-vita/patches/dqix-vita-v009-fix.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-Install `build/dq9-vita-m4-v008.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m4-v009.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
