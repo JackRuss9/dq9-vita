@@ -1,0 +1,166 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1214,6 +1214,42 @@
+     }
+ }
+ 
++#ifdef __vita__
++int g_vita_smooth_textures;
++
++static void texture_lookup_linear(u32 param, u32 pal, s32 s, s32 t, u16* color, u8* alpha) {
++    // Keep the DS alpha sample so filtering cannot change depth writes or cutouts.
++    texture_lookup(param, pal, s, t, color, alpha);
++    if (!*alpha) return;
++
++    s -= 8;
++    t -= 8;
++    unsigned fx = (u32)s & 15, fy = (u32)t & 15;
++    unsigned weight[4] = {(16 - fx) * (16 - fy), fx * (16 - fy), (16 - fx) * fy, fx * fy};
++    unsigned r = 0, g = 0, b = 0, total = 0;
++    for (unsigned i = 0; i < 4; ++i) {
++        if (!weight[i]) continue;
++        u16 c;
++        u8 a;
++        texture_lookup(param, pal, s + (i & 1 ? 16 : 0), t + (i & 2 ? 16 : 0), &c, &a);
++        if (!a) continue;
++        unsigned w = weight[i];
++        r += (c & 31) * w;
++        g += ((c >> 5) & 31) * w;
++        b += ((c >> 10) & 31) * w;
++        total += w;
++    }
++    if (total == 256) {
++        *color = (u16)(((r + 128) >> 8) | (((g + 128) >> 8) << 5) |
++                       (((b + 128) >> 8) << 10));
++    } else if (total) {
++        unsigned half = total / 2;
++        *color = (u16)(((r + half) / total) | (((g + half) / total) << 5) |
++                       (((b + half) / total) << 10));
++    }
++}
++#endif
++
+ /* ---------------------------------------------------------------- pixels */
+ static inline int depth_test(int mode, s32 dstz, s32 z, u32 dstattr) {
+     switch (mode) {
+@@ -1256,7 +1292,12 @@
+     }
+     if ((r_disp & 1) && ((p->texparam >> 26) & 7) != 0) {
+         u16 tc; u8 ta;
+-        texture_lookup(p->texparam, p->texpal, s, t, &tc, &ta);
++#ifdef __vita__
++        if (g_vita_smooth_textures)
++            texture_lookup_linear(p->texparam, p->texpal, s, t, &tc, &ta);
++        else
++#endif
++            texture_lookup(p->texparam, p->texpal, s, t, &tc, &ta);
+         u32 tr, tg, tb; expand5(tc, &tr, &tg, &tb);
+         if (blendmode & 1) {                                        /* decal */
+             if (ta == 0) { r = vr; g = vg; b = vb; }
+diff --git a/vita/build.mk b/vita/build.mk
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -2,7 +2,7 @@
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m4-v009
++TARGET := build/dq9-vita-m4-v010
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -16,7 +16,7 @@
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.09 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.10 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -42,6 +42,7 @@
+ static const char* const resolutions[] = { "Nativa Vita", "1x", "2x", "3x", "4x" };
+ enum { RESOLUTIONS = sizeof resolutions / sizeof resolutions[0], CHEAT_MODES = 10 };
+ static int show_fps;
++extern int g_vita_smooth_textures;
+ static int fps_tenths;
+ static unsigned held_menu_buttons;
+ static SceTouchPanelInfo touch_panel;
+@@ -75,7 +76,7 @@
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M4 v0.09, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M4 v0.10, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -92,11 +93,12 @@
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0;
+-    if (fscanf(file, "%u %d %u %u %u", &stored_layout, &stored_fps, &stored_resolution, &xp, &money) >= 2) {
++    int stored_fps = 0, smooth = 0;
++    if (fscanf(file, "%u %d %u %u %u %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth) >= 2) {
+         layout = stored_layout < LAYOUT_COUNT ? stored_layout : 0;
+         resolution = stored_resolution < RESOLUTIONS ? stored_resolution : 0;
+         show_fps = stored_fps != 0;
++        g_vita_smooth_textures = smooth != 0;
+         experience = xp < CHEAT_MODES ? xp : 0;
+         gold = money < CHEAT_MODES ? money : 0;
+         vita_cheats_set(experience, gold);
+@@ -107,7 +109,7 @@
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u\n", layout, show_fps, resolution, experience, gold);
++    fprintf(file, "%u %d %u %u %u %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures);
+     fclose(file);
+ }
+ 
+@@ -248,25 +250,25 @@
+ }
+ 
+ static void draw_menu(uint32_t* dst, int cheats, unsigned selected) {
+-    static const char* const options[] = { "Pantallas", "Resolución de salida", "Mostrar FPS" };
++    static const char* const options[] = { "Pantallas", "Resolución de salida", "Suavizar texturas 3D", "Mostrar FPS" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+-    const char* values[] = {layouts[layout].name, resolutions[resolution], show_fps ? "Sí" : "No"};
++    const char* values[] = {layouts[layout].name, resolutions[resolution], g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+-    fill_rect(dst, (Rect){195, 141, 570, 272}, 0xff241a14);
++    fill_rect(dst, (Rect){195, 141, 570, 324}, 0xff241a14);
+     fill_rect(dst, (Rect){211, 205 + (int)selected * 52, 538, 48}, 0xff564137);
+     text_draw(dst, WIDTH, HEIGHT, 219, 152, 35, 0xffffff, cheats ? "Trucos de combate" : "Opciones de DQIX");
+-    for (unsigned i = 0; i < (cheats ? 2u : 3u); ++i) {
++    for (unsigned i = 0; i < (cheats ? 2u : 4u); ++i) {
+         int y = 215 + (int)i * 52;
+         text_draw(dst, WIDTH, HEIGHT, 225, y, 27, 0xffffff, cheats ? cheat_names[i] : options[i]);
+         text_draw(dst, WIDTH, HEIGHT, 515, y, 27, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+-    text_draw(dst, WIDTH, HEIGHT, 219, 376, 22, 0xffffff, "Cruceta: ajustar     X: volver");
++    text_draw(dst, WIDTH, HEIGHT, 219, cheats ? 376 : 428, 22, 0xffffff, "Cruceta: ajustar     X: volver");
+ }
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : 3;
++    unsigned rows = cheats ? 2 : 4;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -288,6 +290,8 @@
+                 layout = cycle(layout, LAYOUT_COUNT, left);
+             } else if (selected == 1) {
+                 resolution = cycle(resolution, RESOLUTIONS, left);
++            } else if (selected == 2) {
++                g_vita_smooth_textures = !g_vita_smooth_textures;
+             } else {
+                 show_fps = !show_fps;
+             }
