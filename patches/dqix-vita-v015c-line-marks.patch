@@ -1,0 +1,295 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index 86ae61c..edd81f1 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -482,6 +482,16 @@ int g_comp_gl;
+ #ifdef __vita__
+ #include "../vita/gpu.h"
+ uint32_t g_vita_layers[2][VITA_LAYER_COUNT][VITA_DS_HEIGHT][VITA_DS_WIDTH];
++/* v015c LINE CHANGE MARKS: each layer line is compared with what it held while it is
++ * written (still in cache), and a changed line marks its layer here. vita/gpu.c then
++ * uploads the marked layers instead of comparing all 2.3 MB at the end of the frame. */
++int g_vita_line_marks = 1;
++unsigned g_vita_layer_dirty[2];
++static inline void put_line(uint32_t* out, const uint32_t* line, int eng, unsigned layer) {
++    uint32_t diff = 0;
++    for (int x = 0; x < 256; ++x) { diff |= out[x] ^ line[x]; out[x] = line[x]; }
++    if (diff) g_vita_layer_dirty[eng] |= 1u << layer;
++}
+ uint32_t g_vita_line_regs[2][VITA_DS_HEIGHT][VITA_LINE_REGS];
+ int g_vita_layer_frame;
+ int g_vita_engine_a_on_top, g_vita_lcd_on;
+@@ -647,20 +657,20 @@ static void emit_gpu_layers(Engine* e, int eng, int y, const BgLine bg[4], const
+     uint32_t* regs = g_vita_line_regs[eng][y];
+     uint32_t order = 0;
+     for (unsigned i = 0; i < 4; ++i) {
+-        uint32_t* out = g_vita_layers[eng][i][y];
++        uint32_t line[256];
+         order |= (uint32_t)(4 - i + (3 - (R16(e, 0x08 + 2 * i) & 3)) * 5) << (i * 8);
+         if (!bg_on[i] || (i == 0 && bg_3d)) {
+-            memset(out, 0, 256 * sizeof *out);
+-            continue;
+-        }
+-        for (int x = 0; x < 256; ++x) {
+-            uint32_t color = bg[i].col[x];
+-            out[x] = color & PX_OPAQUE ? to6(color) | 0x01000000u : 0;
++            memset(line, 0, sizeof line);
++        } else {
++            for (int x = 0; x < 256; ++x) {
++                uint32_t color = bg[i].col[x];
++                line[x] = color & PX_OPAQUE ? to6(color) | 0x01000000u : 0;
++            }
+         }
++        put_line(g_vita_layers[eng][i][y], line, eng, i);
+     }
+ 
+-    uint32_t* sprites = g_vita_layers[eng][4][y];
+-    uint32_t* masks = g_vita_layers[eng][5][y];
++    uint32_t sprites[256], masks[256];
+     if (obj_on) {
+         for (int x = 0; x < 256; ++x) {
+             uint32_t color = obj->col[x];
+@@ -671,6 +681,8 @@ static void emit_gpu_layers(Engine* e, int eng, int y, const BgLine bg[4], const
+         memset(sprites, 0, 256 * sizeof *sprites);
+         for (int x = 0; x < 256; ++x) masks[x] = window[x];
+     }
++    put_line(g_vita_layers[eng][4][y], sprites, eng, 4);
++    put_line(g_vita_layers[eng][5][y], masks, eng, 5);
+ 
+     unsigned scroll = R16(e, 0x10) & 511;
+     if (scroll < 256) scroll += 256;
+diff --git a/vita/coro.c b/vita/coro.c
+index 6c52c65..1004914 100644
+--- a/vita/coro.c
++++ b/vita/coro.c
+@@ -10,13 +10,13 @@ int g_vita_fiber_pool_ok = 1;
+ unsigned g_vita_coro_switches;
+ 
+ /* v015b: fiber stacks come from the bottom of the game thread's own stack
+- * (vita/frontend.c makes it 40 MB), because the kernel rejects system calls made
+- * with sp outside the calling thread's stack. 32 stacks of 1 MB, from 64 KB above
+- * the bottom; the game itself uses the top 8 MB. A reused thread slot keeps its
+- * stack (runtime/threads.c), so the pool only runs out with 32 live coroutines. */
+-enum { POOL_COUNT = 32, POOL_SKIP = 64 << 10 };
++ * (vita/frontend.c: the largest size the kernel accepts, 32 MB down to 8 MB), because the kernel rejects system calls made
++ * with sp outside the calling thread's stack. 512 KB stacks from 64 KB above the
++ * bottom; the game itself keeps the top 3 MB. A reused thread slot keeps its stack
++ * (runtime/threads.c), so the pool only runs out with that many live coroutines. */
++enum { POOL_SKIP = 64 << 10, GAME_RESERVE = 3u << 20, POOL_MIN = 6 };
+ static uintptr_t pool_base;
+-static unsigned pool_used;
++static unsigned pool_used, pool_count;
+ 
+ void vita_fiber_pool_init(void) {
+     SceKernelThreadInfo info;
+@@ -24,26 +24,27 @@ void vita_fiber_pool_init(void) {
+     info.size = sizeof info;
+     int r = sceKernelGetThreadInfo(sceKernelGetThreadId(), &info);
+     uintptr_t base = (uintptr_t)info.stack;
+-    size_t need = POOL_SKIP + (size_t)POOL_COUNT * VITA_FIBER_STACK + (8u << 20);
+     uintptr_t here = (uintptr_t)&info;
+-    if (r < 0 || info.stackSize < need || here < base || here >= base + info.stackSize) {
++    size_t avail = info.stackSize > POOL_SKIP + GAME_RESERVE ? info.stackSize - POOL_SKIP - GAME_RESERVE : 0;
++    pool_count = (unsigned)(avail / VITA_FIBER_STACK);
++    if (r < 0 || pool_count < POOL_MIN || here < base || here >= base + info.stackSize) {
+         g_vita_fiber_pool_ok = 0;
+         vita_log("Fiber pool unavailable (info %08x, stack %p size %u): fast switching off\n",
+                  (unsigned)r, info.stack, (unsigned)info.stackSize);
+         return;
+     }
+     pool_base = (base + POOL_SKIP + 7) & ~(uintptr_t)7;
+-    vita_log("Fiber pool: %u stacks of %u KB at %p (thread stack %p, %u MB)\n", POOL_COUNT,
++    vita_log("Fiber pool: %u stacks of %u KB at %p (thread stack %p, %u MB)\n", pool_count,
+              VITA_FIBER_STACK >> 10, (void*)pool_base, info.stack, (unsigned)(info.stackSize >> 20));
+ }
+ 
+ void* vita_fiber_stack(size_t* size) {
+-    if (pool_used >= POOL_COUNT)
+-        rt_fatal("Fiber pool exhausted: more than %u live coroutines\n", POOL_COUNT);
++    if (pool_used >= pool_count)
++        rt_fatal("Fiber pool exhausted: more than %u live coroutines\n", pool_count);
+     *size = VITA_FIBER_STACK;
+     void* stack = (void*)(pool_base + (uintptr_t)pool_used * VITA_FIBER_STACK);
+     ++pool_used;
+-    vita_log("Fiber stack %u/%u\n", pool_used, POOL_COUNT);
++    vita_log("Fiber stack %u/%u\n", pool_used, pool_count);
+     return stack;
+ }
+ 
+diff --git a/vita/coro.h b/vita/coro.h
+index 7f91c75..841bc5a 100644
+--- a/vita/coro.h
++++ b/vita/coro.h
+@@ -17,7 +17,7 @@
+  * Off: each coroutine is a kernel thread parked on a semaphore (up to v014). */
+ extern int g_vita_fast_coro;
+ extern unsigned g_vita_coro_switches;
+-enum { VITA_FIBER_STACK = 1u << 20 };
++enum { VITA_FIBER_STACK = 512u << 10 };
+ 
+ typedef struct {
+     SceUID sem;
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 958dfbb..2fc526d 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -46,9 +46,9 @@ static int show_fps, gpu_ready, gpu_3d = 1;
+ static int fast_switch = 1;   /* v015: FAST SWITCHING as saved; applied at start-up */
+ extern int g_vita_fast_coro, g_vita_fiber_pool_ok;
+ void vita_fiber_pool_init(void);
+-enum { VITA_GAME_STACK = 40u << 20 };
++extern int g_vita_line_marks;
+ extern int g_vita_engine_a_on_top, g_vita_lcd_on;
+-enum { MENU_W = 570, MENU_H = 428, FPS_W = 105, FPS_H = 28 };
++enum { MENU_W = 570, MENU_H = 480, FPS_W = 105, FPS_H = 28 };
+ static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+ extern int g_vita_smooth_textures;
+ static int fps_tenths;
+@@ -95,7 +95,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.15b, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.15c, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -107,14 +107,19 @@ int main(void) {
+      * pointer inside the calling thread's stack, so fibers on heap memory crashed on
+      * the first file read. Without that thread, the game runs here with the old
+      * kernel-thread coroutines. */
+-    SceUID game = sceKernelCreateThread("dq9_game", game_thread, 0x10000100, VITA_GAME_STACK, 0,
+-                                        0x10000 /* CPU_MASK_USER_0 */, NULL);
++    /* v015c: 40 MB was refused (80028024, illegal stack size): try smaller ones. */
++    static const unsigned sizes_mb[] = {32, 24, 16, 12, 8};
++    SceUID game = -1;
++    for (unsigned i = 0; i < sizeof sizes_mb / sizeof *sizes_mb && game < 0; ++i) {
++        game = sceKernelCreateThread("dq9_game", game_thread, 0x10000100, sizes_mb[i] << 20, 0,
++                                     0x10000 /* CPU_MASK_USER_0 */, NULL);
++        vita_log("Game thread with a %u MB stack: %08x\n", sizes_mb[i], (unsigned)game);
++    }
+     int result = -1;
+     if (game >= 0 && sceKernelStartThread(game, 0, NULL) >= 0) {
+         sceKernelWaitThreadEnd(game, &result, NULL);
+     } else {
+-        vita_log("Game thread with a %u MB stack unavailable (%08x): fast switching off\n",
+-                 VITA_GAME_STACK >> 20, (unsigned)game);
++        vita_log("No game thread (%08x): fast switching off\n", (unsigned)game);
+         g_vita_fiber_pool_ok = 0;
+         result = run_game();
+     }
+@@ -126,9 +131,10 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1;
+-    if (fscanf(file, "%u %d %u %u %u %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast) >= 2) {
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 1;
++    if (fscanf(file, "%u %d %u %u %u %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks) >= 2) {
+         fast_switch = fast != 0;
++        g_vita_line_marks = marks != 0;
+         layout = stored_layout < LAYOUT_COUNT ? stored_layout : 0;
+         resolution = stored_resolution < RESOLUTIONS ? stored_resolution : 0;
+         show_fps = stored_fps != 0;
+@@ -144,7 +150,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks);
+     fclose(file);
+ }
+ 
+@@ -161,7 +167,7 @@ void frontend_init(int argc, char** argv) {
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+-    vita_log("v015 settings: fast_switch=%d active=%d\n", fast_switch, g_vita_fast_coro);
++    vita_log("v015 settings: fast_switch=%d active=%d line_marks=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+@@ -318,12 +324,13 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Marcar cambios por línea", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, resolutions[resolution],
+         g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No",
+         fast_switch == g_vita_fast_coro ? (fast_switch ? "Sí" : "No") : (fast_switch ? "Sí (al reiniciar)" : "No (al reiniciar)"),
++        g_vita_line_marks ? "Sí" : "No",
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+@@ -341,7 +348,7 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 6 : 5;
++    unsigned rows = cheats ? 2 : gpu_ready ? 7 : 6;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -369,6 +376,8 @@ static void settings_menu(unsigned pad, unsigned chord) {
+                 show_fps = !show_fps;
+             } else if (selected == 4) {
+                 fast_switch = !fast_switch;
++            } else if (selected == 5) {
++                g_vita_line_marks = !g_vita_line_marks;
+             } else {
+                 gpu_3d = !gpu_3d;
+             }
+diff --git a/vita/gpu.c b/vita/gpu.c
+index 0351c47..f276432 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -21,6 +21,11 @@ static unsigned compose_scene[2], scene_stamp;
+ static int scene_empty;
+ static uint32_t last_empty_color;
+ static uint32_t cached_layers[2][VITA_LAYER_COUNT][DS_H][DS_W];
++extern int g_vita_line_marks;
++extern unsigned g_vita_layer_dirty[2];
++/* v015c: layers uploaded while LINE CHANGE MARKS was on; their copy in cached_layers is
++ * stale, so turning the option off re-uploads them once before comparing again. */
++static unsigned layers_valid_marks[2];
+ static uint32_t cached_regs[2][DS_H][VITA_LINE_REGS];
+ static unsigned layers_valid[2];
+ static int regs_valid[2];
+@@ -581,21 +586,32 @@ static LayerUpdate upload_layers(int engine, UploadStats* stats) {
+         update.has_3d |= mode == 2;
+     }
+ 
++    if (!g_vita_line_marks && layers_valid_marks[engine]) {
++        layers_valid[engine] &= ~layers_valid_marks[engine];
++        layers_valid_marks[engine] = 0;
++    }
+     for (unsigned layer = 0; layer < VITA_LAYER_COUNT; ++layer) {
+         const uint32_t* src = g_vita_layers[engine][layer][0];
+         uint32_t* cache = cached_layers[engine][layer][0];
+         unsigned bit = 1u << layer;
+-        if ((layers_valid[engine] & bit) && cached_equal(stats, cache, src, layer_bytes)) continue;
++        if (g_vita_line_marks) {
++            /* v015c: the 2D lines marked the layers that changed (runtime/gpu2d.c). */
++            if ((layers_valid[engine] & bit) && !(g_vita_layer_dirty[engine] & bit)) continue;
++        } else if ((layers_valid[engine] & bit) && cached_equal(stats, cache, src, layer_bytes)) {
++            continue;
++        }
+         bind_texture(0, layers[engine]);
+         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (int)layer * DS_H, DS_W, DS_H,
+                         GL_RGBA, GL_UNSIGNED_BYTE, src);
+-        memcpy(cache, src, layer_bytes);
++        if (!g_vita_line_marks) memcpy(cache, src, layer_bytes);
++        else layers_valid_marks[engine] |= bit;
+         layers_valid[engine] |= bit;
+         ++stats->layer_uploads;
+         update.changed = 1;
+         stats->bytes += layer_bytes;
+     }
+ 
++    g_vita_layer_dirty[engine] = 0;
+     const size_t reg_bytes = sizeof cached_regs[engine];
+     if (!regs_valid[engine] || !cached_equal(stats, cached_regs[engine][0], regs[0], reg_bytes)) {
+         upload(line_regs[engine], VITA_LINE_REGS, DS_H, GL_RGBA, regs);

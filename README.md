@@ -22,6 +22,7 @@ git apply ../dq9-vita/patches/dqix-vita-v013-compositor.patch
 git apply ../dq9-vita/patches/dqix-vita-v014-neon.patch
 git apply ../dq9-vita/patches/dqix-vita-v015-fast-switch.patch
 git apply ../dq9-vita/patches/dqix-vita-v015b-fiber-pool.patch
+git apply ../dq9-vita/patches/dqix-vita-v015c-line-marks.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 

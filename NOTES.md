@@ -48,6 +48,26 @@ hilo que las hace, y la v015 sacaba las pilas de las corrutinas de memoria norma
 - **Nombre del bubble:** "Dragon Quest IX".
 - **LiveArea:** las imágenes del usuario van aparte, fuera de git.
 
+### v015c — tamaño de pila aceptado y MARCAR CAMBIOS POR LÍNEA
+
+Resultados de la v015b (título y comienzo, 10-15 fps):
+- **Pila:** la Vita rechazó la pila de 40 MB (80028024, tamaño de pila no válido), así que el cambio
+  rápido no llegó a activarse.
+- **Desglose del fotograma (77-140 ms):**
+  - Comparación de capas: 32 ms en todos los fotogramas, aunque no cambie nada.
+  - 2D: 12-34 ms.
+  - ARM7: 11 ms, con 550 cambios de hilo por fotograma.
+  - Resto (código del juego + presentación): 48-87 ms.
+  - Hay cortes de audio constantes.
+
+Cambios:
+- **Pila:** se prueban 32, 24, 16, 12 y 8 MB hasta que una se acepte. Las pilas de las corrutinas
+  son ahora de 512 KB, y caben tantas como permita el tamaño aceptado (mínimo 6).
+- **MARCAR CAMBIOS POR LÍNEA** (opción, Sí por defecto): cada línea de capa 2D se compara con lo que
+  tenía al escribirla, cuando aún está en caché, y marca su capa. La presentación sube las capas
+  marcadas sin comparar 2.3 MB al final del fotograma (`runtime/gpu2d.c`, `vita/gpu.c`).
+  - Con la opción en No se vuelve a la comparación anterior, que en el log sale como `compare`.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
