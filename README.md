@@ -20,10 +20,11 @@ git apply ../dq9-vita/patches/dqix-vita-v011-gpu.patch
 git apply ../dq9-vita/patches/dqix-vita-v012-uploads.patch
 git apply ../dq9-vita/patches/dqix-vita-v013-compositor.patch
 git apply ../dq9-vita/patches/dqix-vita-v014-neon.patch
+git apply ../dq9-vita/patches/dqix-vita-v015-fast-switch.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-Install `build/dq9-vita-m5-v014.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m5-v015.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
@@ -33,6 +34,8 @@ An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 - D-pad Right + Square opens the display options, including optional 3D texture smoothing.
 - D-pad Left + Circle opens the experience and gold multipliers.
 - Start + Select exits.
+
+The display options also hold "Cambio rápido de hilos" (v015, on by default; applied at the next start). See [NOTES.md](NOTES.md) for the current state, measurements and plan.
 
 The experimental GPU renderer rasterizes 3D at the selected resolution and mixes both screens’ layers through VitaGL. The CPU still decodes DS tile and sprite data and handles framebuffer captures. Fog, edge marking, wireframe and shadow polygons are pending in the GPU backend. The software renderer draws at DS resolution.
 

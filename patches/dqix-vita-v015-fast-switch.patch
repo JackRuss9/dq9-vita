@@ -1,0 +1,298 @@
+diff --git a/runtime/io.c b/runtime/io.c
+index 40d8ee1..2d41a8c 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -191,16 +191,31 @@ static uint64_t sample_2d, sample_arm7, sample_sound;
+ static double sample_3d_start;
+ extern double g_t3d_ms;
+ 
++extern unsigned g_vita_coro_switches;
++extern int g_vita_fast_coro;
++static uint64_t sample_start;
++static unsigned sample_switches;
++
+ static void vita_profile_new_frame(void) {
+-    if (sample_frame)
++    if (sample_frame) {
++        unsigned frame_us = (unsigned)(sceKernelGetSystemTimeWide() - sample_start);
++        unsigned d3 = (unsigned)((g_t3d_ms - sample_3d_start) * 1000);
++        unsigned known = (unsigned)(sample_2d + sample_arm7 + sample_sound) + d3;
+         vita_log("Profile frame %llu: 2D %u us, 3D %u us, ARM7 %u us, sound %u us\n",
+-                 (unsigned long long)(g_frame - 1), (unsigned)sample_2d,
+-                 (unsigned)((g_t3d_ms - sample_3d_start) * 1000),
++                 (unsigned long long)(g_frame - 1), (unsigned)sample_2d, d3,
+                  (unsigned)sample_arm7, (unsigned)sample_sound);
++        /* v015: the whole emulated frame, and what the rest is (ARM9 game code plus
++         * presentation, see "Frontend"), and the coroutine switches it made. */
++        vita_log("v015 frame %llu: total %u us, rest %u us, switches %u (fast %d)\n",
++                 (unsigned long long)(g_frame - 1), frame_us, frame_us > known ? frame_us - known : 0,
++                 g_vita_coro_switches - sample_switches, g_vita_fast_coro);
++    }
+     sample_frame = g_frame % 300 == 60;
+     if (sample_frame) {
+         sample_2d = sample_arm7 = sample_sound = 0;
+         sample_3d_start = g_t3d_ms;
++        sample_start = sceKernelGetSystemTimeWide();
++        sample_switches = g_vita_coro_switches;
+     }
+ }
+ 
+diff --git a/runtime/threads.c b/runtime/threads.c
+index 96e2413..55b963b 100644
+--- a/runtime/threads.c
++++ b/runtime/threads.c
+@@ -61,7 +61,13 @@ static Thread* find(ThreadSys* ts, uint32_t ctx) {
+ static Thread* alloc_thread(ThreadSys* ts, uint32_t ctx) {
+     for (int i = 0; i < MAX_THREADS; i++) if (!ts->threads[i].alive) {
+         Thread* t = &ts->threads[i];
++#ifdef __vita__
++        void* stack = t->co.stack;          /* v015: a reused slot keeps its fiber stack */
+         memset(t, 0, sizeof *t);
++        t->co.stack = stack;
++#else
++        memset(t, 0, sizeof *t);
++#endif
+         t->ctx = ctx; t->alive = 1;
+         return t;
+     }
+diff --git a/vita/build.mk b/vita/build.mk
+index b794f05..ca87c99 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,13 +4,13 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v014
++TARGET := build/dq9-vita-m5-v015
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+   runtime/sampler.c runtime/session.c runtime/stub_runtime.c \
+   runtime/transmog_items.c runtime/update.c runtime/upnp.c,$(wildcard runtime/*.c))
+-RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c vita/gpu.c)
++RTOBJ := $(patsubst %.c,$(OBJ)/%.o,$(RUNTIME) vita/frontend.c vita/offline.c vita/audio.c vita/gpu.c vita/coro.c)
+ GENOBJ := $(patsubst $(GEN)/%.c,$(OBJ)/gen/%.o,$(wildcard $(GEN)/*.c))
+ GEN7OBJ := $(patsubst $(GEN7)/%.c,$(OBJ)/gen7/%.o,$(wildcard $(GEN7)/*.c))
+ FLAGS := -O1 -fsigned-char -ffp-contract=off -ffunction-sections -fdata-sections -Iruntime
+@@ -21,7 +21,7 @@ GL_LIBS := -L$(VITA_GL_PREFIX)/lib -lvitaGL -lvitashark -lSceShaccCgExt -lmathne
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.14 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.15 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/coro.c b/vita/coro.c
+new file mode 100644
+index 0000000..12670cb
+--- /dev/null
++++ b/vita/coro.c
+@@ -0,0 +1,36 @@
++/* v015 FAST SWITCHING: the user-space context switch behind vita/coro.h. */
++#include "coro.h"
++
++int g_vita_fast_coro = 1;
++unsigned g_vita_coro_switches;
++
++/* dq9_ctx_switch(&save_sp, new_sp): push the callee-saved registers (r4-r11, r12
++ * to keep 8-byte alignment, lr as the resume address, VFP d8-d15), store sp, load
++ * the other stack's sp, pop and return into it. The VFP push/pop are raw encodings
++ * so no .fpu directive changes the assembler's FPU for the rest of the file. */
++__asm__(
++    "   .text\n"
++    "   .syntax unified\n"
++    "   .arm\n"
++    "   .align 2\n"
++    "   .global dq9_ctx_switch\n"
++    "   .type dq9_ctx_switch, %function\n"
++    "dq9_ctx_switch:\n"
++    "   push  {r4-r12, lr}\n"
++    "   .inst 0xed2d8b10\n"       /* vpush {d8-d15} */
++    "   str   sp, [r0]\n"
++    "   mov   sp, r1\n"
++    "   .inst 0xecbd8b10\n"       /* vpop {d8-d15} */
++    "   pop   {r4-r12, pc}\n"
++    "   .size dq9_ctx_switch, .-dq9_ctx_switch\n"
++    "   .global dq9_coro_trampoline\n"
++    "   .type dq9_coro_trampoline, %function\n"
++    "dq9_coro_trampoline:\n"   /* first switch into a new coroutine: r4 = its Coro */
++    "   mov   r0, r4\n"
++    "   bl    dq9_coro_main\n"
++    "   .size dq9_coro_trampoline, .-dq9_coro_trampoline\n");
++
++void dq9_coro_main(Coro* coro) {
++    coro->fn();
++    rt_fatal("Coroutine returned\n");
++}
+diff --git a/vita/coro.h b/vita/coro.h
+index 34d213a..8f775e2 100644
+--- a/vita/coro.h
++++ b/vita/coro.h
+@@ -1,13 +1,34 @@
+ #pragma once
+ #include <psp2/kernel/threadmgr.h>
++#include <stdlib.h>
+ #include "nds.h"
+ 
++/* Coroutines: one stack per emulated thread (each game thread, and the ARM7).
++ * Exactly one runs at any time.
++ *
++ * v015 FAST SWITCHING (g_vita_fast_coro, on by default, read at start-up):
++ * switching is a handful of ARM instructions in user space (dq9_ctx_switch).
++ * It saves the registers a callee must preserve, stores sp, loads the other
++ * stack's sp and returns into it; this is the scheme that runs Super Mario 64
++ * DS on the Vita. The ARM9 hands over to the ARM7 on every scanline, so the
++ * kernel-thread scheme below cost two kernel thread switches per scanline
++ * (over 500 a frame).
++ *
++ * Off: each coroutine is a kernel thread parked on a semaphore (up to v014). */
++extern int g_vita_fast_coro;
++extern unsigned g_vita_coro_switches;
++
+ typedef struct {
+     SceUID sem;
+     SceUID thread;
+     void (*fn)(void);
++    void* sp;     /* fast: the saved stack pointer while suspended */
++    void* stack;  /* fast: the allocated stack (kept when a thread slot is reused) */
+ } Coro;
+ 
++void dq9_ctx_switch(void** save_sp, void* new_sp);
++void dq9_coro_trampoline(void);
++
+ static inline void coro_check(int result, const char* operation) {
+     if (result < 0)
+         rt_fatal("Coroutine %s failed: %08x\n", operation, (unsigned)result);
+@@ -23,11 +44,29 @@ static int coro_entry(SceSize size, void* arg) {
+ 
+ static inline void coro_init_main(Coro* coro) {
+     coro->thread = -1;
++    coro->sp = NULL;
++    if (g_vita_fast_coro) { coro->sem = -1; return; }
+     coro->sem = sceKernelCreateSema("dq9_coro", 0, 0, 1, NULL);
+     coro_check(coro->sem, "semaphore creation");
+ }
+ 
+ static inline void coro_create(Coro* coro, void (*fn)(void), size_t stack) {
++    if (g_vita_fast_coro) {
++        coro->sem = -1;
++        coro->thread = -1;
++        coro->fn = fn;
++        if (!coro->stack) coro->stack = malloc(stack);
++        if (!coro->stack) rt_fatal("Coroutine stack allocation failed (%u bytes)\n", (unsigned)stack);
++        /* Primed like a suspended switch: [d8-d15][r4-r12][pc], lowest address first.
++         * r4 carries the Coro for the trampoline, which calls coro->fn. */
++        uintptr_t top = ((uintptr_t)coro->stack + stack) & ~(uintptr_t)7;
++        uint32_t* sp = (uint32_t*)top - 26;
++        for (int i = 0; i < 25; ++i) sp[i] = 0;
++        sp[16] = (uint32_t)(uintptr_t)coro;
++        sp[25] = (uint32_t)(uintptr_t)dq9_coro_trampoline;
++        coro->sp = sp;
++        return;
++    }
+     coro_init_main(coro);
+     coro->fn = fn;
+     coro->thread = sceKernelCreateThread("dq9_coro", coro_entry, 0x10000100, stack, 0, 0, NULL);
+@@ -36,6 +75,11 @@ static inline void coro_create(Coro* coro, void (*fn)(void), size_t stack) {
+ }
+ 
+ static inline void coro_switch(Coro* from, Coro* to) {
++    ++g_vita_coro_switches;
++    if (g_vita_fast_coro) {
++        dq9_ctx_switch(&from->sp, to->sp);
++        return;
++    }
+     coro_check(sceKernelSignalSema(to->sem, 1), "signal");
+     coro_check(sceKernelWaitSema(from->sem, 1, NULL), "wait");
+ }
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 7feba8c..75c4c8c 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -43,8 +43,10 @@ static unsigned layout, resolution, experience, gold;
+ static const char* const resolutions[] = { "Nativa Vita", "1x", "2x", "3x", "4x" };
+ enum { RESOLUTIONS = sizeof resolutions / sizeof resolutions[0], CHEAT_MODES = 10 };
+ static int show_fps, gpu_ready, gpu_3d = 1;
++static int fast_switch = 1;   /* v015: FAST SWITCHING as saved; applied at start-up */
++extern int g_vita_fast_coro;
+ extern int g_vita_engine_a_on_top, g_vita_lcd_on;
+-enum { MENU_W = 570, MENU_H = 376, FPS_W = 105, FPS_H = 28 };
++enum { MENU_W = 570, MENU_H = 428, FPS_W = 105, FPS_H = 28 };
+ static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+ extern int g_vita_smooth_textures;
+ static int fps_tenths;
+@@ -80,7 +82,7 @@ static int migrate_save(void) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.14, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.15, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -97,8 +99,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1;
+-    if (fscanf(file, "%u %d %u %u %u %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu) >= 2) {
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1;
++    if (fscanf(file, "%u %d %u %u %u %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast) >= 2) {
++        fast_switch = fast != 0;
+         layout = stored_layout < LAYOUT_COUNT ? stored_layout : 0;
+         resolution = stored_resolution < RESOLUTIONS ? stored_resolution : 0;
+         show_fps = stored_fps != 0;
+@@ -114,7 +117,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d);
++    fprintf(file, "%u %d %u %u %u %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch);
+     fclose(file);
+ }
+ 
+@@ -130,6 +133,8 @@ void frontend_init(int argc, char** argv) {
+     if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &touch_panel) >= 0)
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
++    g_vita_fast_coro = fast_switch;
++    vita_log("v015 settings: fast_switch=%d\n", fast_switch);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+@@ -286,11 +291,13 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, resolutions[resolution],
+-        g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No", gpu_3d ? "GPU (beta)" : "Software"};
++        g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No",
++        fast_switch == g_vita_fast_coro ? (fast_switch ? "Sí" : "No") : (fast_switch ? "Sí (al reiniciar)" : "No (al reiniciar)"),
++        gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+     for (unsigned y = 64 + selected * 52; y < 112 + selected * 52; ++y)
+@@ -307,7 +314,7 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 5 : 4;
++    unsigned rows = cheats ? 2 : gpu_ready ? 6 : 5;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -333,6 +340,8 @@ static void settings_menu(unsigned pad, unsigned chord) {
+                 g_vita_smooth_textures = !g_vita_smooth_textures;
+             } else if (selected == 3) {
+                 show_fps = !show_fps;
++            } else if (selected == 4) {
++                fast_switch = !fast_switch;
+             } else {
+                 gpu_3d = !gpu_3d;
+             }
