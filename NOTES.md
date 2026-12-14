@@ -124,6 +124,26 @@ Cambios:
   log lista las 12 más vistas cada 300 fotogramas (`vita/prof.c`).
 - **Ajustes:** campo de versión (17). Los ajustes de versiones anteriores pasan a "Hash por línea".
 
+### v018 — perfil por categorías y mezcla de sonido rápida
+
+Resultados de la v017:
+- **Título:** 49.6 fps emulados (antes 40), 16.5 dibujados.
+- **En juego:** 20-30 emulados. Con "Todas", 16.6-17.9 (antes 14).
+- **Espera al 2D:** 6-8 ms en juego (antes 13-42), con el hash por línea.
+- **Sonido:** 6-8 ms por fotograma en juego.
+- **Perfil v017:**
+  - ~60 % en `DisableIRQInterrupts`, `037fb90c`/`037fc7a4` (ARM7, desactivar IME y buscar hilo
+    listo), `020ca440` (copia de palabras) y `020c9c00` (WFI de CP15, la ARM9 en espera).
+  - Las funciones del ARM7 estaban mal atribuidas: tras `arm7_run`, la ARM9 sigue en su función sin
+    entrar en otra, y el perfil seguía apuntando a la última función del ARM7.
+
+Cambios:
+- **Perfil:** `arm7_run` guarda y restaura la función de la ARM9. Una categoría `g_vita_where`
+  (código ARM9, código ARM7, sonido, líneas, frontend) muestra en qué se va el tiempo, y se listan
+  aparte las funciones de la ARM9 y del ARM7.
+- **MEZCLA DE SONIDO RÁPIDA** (opción, Sí por defecto): los canales 4-15 parados no se procesan. El
+  resultado es exactamente el mismo, porque un canal parado suma 0.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
