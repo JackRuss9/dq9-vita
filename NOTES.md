@@ -35,6 +35,19 @@ Pruebas:
 1. Título y partida con la opción en Sí: comparar los fps con el log de la v014.
 2. Si hay cuelgue o cierre, poner la opción en No y reiniciar.
 
+### v015b — arreglo del cierre de la v015 y bubble
+
+La v015 se cerraba al arrancar, en `sceIoLseek32`, la primera lectura de fichero desde una corrutina.
+El kernel de la Vita solo acepta llamadas al sistema con el puntero de pila dentro de la pila del
+hilo que las hace, y la v015 sacaba las pilas de las corrutinas de memoria normal.
+- **Arreglo:** el juego corre en su propio hilo (`dq9_game`, núcleo 0) con una pila de 40 MB. De su
+  parte baja salen las pilas de las corrutinas: 32 de 1 MB.
+- **Si ese hilo no se puede crear:** el cambio rápido se desactiva solo y el juego funciona como en
+  la v014.
+- **Log:** `Fiber pool: ...`, `Fiber stack n/32` y `v015 settings: fast_switch=N active=N`.
+- **Nombre del bubble:** "Dragon Quest IX".
+- **LiveArea:** las imágenes del usuario van aparte, fuera de git.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

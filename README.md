@@ -21,8 +21,13 @@ git apply ../dq9-vita/patches/dqix-vita-v012-uploads.patch
 git apply ../dq9-vita/patches/dqix-vita-v013-compositor.patch
 git apply ../dq9-vita/patches/dqix-vita-v014-neon.patch
 git apply ../dq9-vita/patches/dqix-vita-v015-fast-switch.patch
+git apply ../dq9-vita/patches/dqix-vita-v015b-fiber-pool.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
+
+Optional LiveArea (bubble icon, background, start gate; not kept in git): put `icon0.png`, `bg.png`,
+`startup.png` and `template.xml` in a folder and rebuild the package with
+`make -f vita/build.mk LIVEAREA=/path/to/folder`.
 
 Install `build/dq9-vita-m5-v015.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.

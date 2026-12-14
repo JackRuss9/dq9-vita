@@ -1,0 +1,182 @@
+diff --git a/vita/build.mk b/vita/build.mk
+index ca87c99..32d27c7 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -18,11 +18,14 @@ LIBS := -lSceAudio_stub -lSceCtrl_stub -lSceTouch_stub -lSceDisplay_stub -lScePo
+ GL_LIBS := -L$(VITA_GL_PREFIX)/lib -lvitaGL -lvitashark -lSceShaccCgExt -lmathneon \
+   -ltaihen_stub -lSceShaccCg_stub -lSceGxm_stub -lSceCommonDialog_stub -lSceAppMgr_stub \
+   -lSceLibKernel_stub -lSceKernelModulemgr_stub -lSceSysmodule_stub -lSceKernelDmacMgr_stub
++# LiveArea artwork (icon0/bg/startup/template) is not kept in git: point LIVEAREA at a folder with it.
++LIVEAREA ?=
++LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(foreach f,bg.png startup.png template.xml,-a $(LIVEAREA)/$(f)=sce_sys/livearea/contents/$(f)))
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.15 -d ATTRIBUTE2=12 "DQIX Vita Boot Test" $(TARGET).sfo
+-	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.15 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+ 	$(VITASDK)/bin/vita-elf-create $< $(TARGET).velf
+diff --git a/vita/coro.c b/vita/coro.c
+index 12670cb..6c52c65 100644
+--- a/vita/coro.c
++++ b/vita/coro.c
+@@ -1,9 +1,52 @@
+ /* v015 FAST SWITCHING: the user-space context switch behind vita/coro.h. */
++#include <string.h>
+ #include "coro.h"
++#include "vita_frontend.h"
++
++#include <psp2/kernel/threadmgr.h>
+ 
+ int g_vita_fast_coro = 1;
++int g_vita_fiber_pool_ok = 1;
+ unsigned g_vita_coro_switches;
+ 
++/* v015b: fiber stacks come from the bottom of the game thread's own stack
++ * (vita/frontend.c makes it 40 MB), because the kernel rejects system calls made
++ * with sp outside the calling thread's stack. 32 stacks of 1 MB, from 64 KB above
++ * the bottom; the game itself uses the top 8 MB. A reused thread slot keeps its
++ * stack (runtime/threads.c), so the pool only runs out with 32 live coroutines. */
++enum { POOL_COUNT = 32, POOL_SKIP = 64 << 10 };
++static uintptr_t pool_base;
++static unsigned pool_used;
++
++void vita_fiber_pool_init(void) {
++    SceKernelThreadInfo info;
++    memset(&info, 0, sizeof info);
++    info.size = sizeof info;
++    int r = sceKernelGetThreadInfo(sceKernelGetThreadId(), &info);
++    uintptr_t base = (uintptr_t)info.stack;
++    size_t need = POOL_SKIP + (size_t)POOL_COUNT * VITA_FIBER_STACK + (8u << 20);
++    uintptr_t here = (uintptr_t)&info;
++    if (r < 0 || info.stackSize < need || here < base || here >= base + info.stackSize) {
++        g_vita_fiber_pool_ok = 0;
++        vita_log("Fiber pool unavailable (info %08x, stack %p size %u): fast switching off\n",
++                 (unsigned)r, info.stack, (unsigned)info.stackSize);
++        return;
++    }
++    pool_base = (base + POOL_SKIP + 7) & ~(uintptr_t)7;
++    vita_log("Fiber pool: %u stacks of %u KB at %p (thread stack %p, %u MB)\n", POOL_COUNT,
++             VITA_FIBER_STACK >> 10, (void*)pool_base, info.stack, (unsigned)(info.stackSize >> 20));
++}
++
++void* vita_fiber_stack(size_t* size) {
++    if (pool_used >= POOL_COUNT)
++        rt_fatal("Fiber pool exhausted: more than %u live coroutines\n", POOL_COUNT);
++    *size = VITA_FIBER_STACK;
++    void* stack = (void*)(pool_base + (uintptr_t)pool_used * VITA_FIBER_STACK);
++    ++pool_used;
++    vita_log("Fiber stack %u/%u\n", pool_used, POOL_COUNT);
++    return stack;
++}
++
+ /* dq9_ctx_switch(&save_sp, new_sp): push the callee-saved registers (r4-r11, r12
+  * to keep 8-byte alignment, lr as the resume address, VFP d8-d15), store sp, load
+  * the other stack's sp, pop and return into it. The VFP push/pop are raw encodings
+diff --git a/vita/coro.h b/vita/coro.h
+index 8f775e2..7f91c75 100644
+--- a/vita/coro.h
++++ b/vita/coro.h
+@@ -17,6 +17,7 @@
+  * Off: each coroutine is a kernel thread parked on a semaphore (up to v014). */
+ extern int g_vita_fast_coro;
+ extern unsigned g_vita_coro_switches;
++enum { VITA_FIBER_STACK = 1u << 20 };
+ 
+ typedef struct {
+     SceUID sem;
+@@ -27,6 +28,7 @@ typedef struct {
+ } Coro;
+ 
+ void dq9_ctx_switch(void** save_sp, void* new_sp);
++void* vita_fiber_stack(size_t* size);
+ void dq9_coro_trampoline(void);
+ 
+ static inline void coro_check(int result, const char* operation) {
+@@ -55,8 +57,8 @@ static inline void coro_create(Coro* coro, void (*fn)(void), size_t stack) {
+         coro->sem = -1;
+         coro->thread = -1;
+         coro->fn = fn;
+-        if (!coro->stack) coro->stack = malloc(stack);
+-        if (!coro->stack) rt_fatal("Coroutine stack allocation failed (%u bytes)\n", (unsigned)stack);
++        if (!coro->stack) coro->stack = vita_fiber_stack(&stack);
++        else stack = VITA_FIBER_STACK;
+         /* Primed like a suspended switch: [d8-d15][r4-r12][pc], lowest address first.
+          * r4 carries the Coro for the trampoline, which calls coro->fn. */
+         uintptr_t top = ((uintptr_t)coro->stack + stack) & ~(uintptr_t)7;
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 75c4c8c..958dfbb 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -44,7 +44,9 @@ static const char* const resolutions[] = { "Nativa Vita", "1x", "2x", "3x", "4x"
+ enum { RESOLUTIONS = sizeof resolutions / sizeof resolutions[0], CHEAT_MODES = 10 };
+ static int show_fps, gpu_ready, gpu_3d = 1;
+ static int fast_switch = 1;   /* v015: FAST SWITCHING as saved; applied at start-up */
+-extern int g_vita_fast_coro;
++extern int g_vita_fast_coro, g_vita_fiber_pool_ok;
++void vita_fiber_pool_init(void);
++enum { VITA_GAME_STACK = 40u << 20 };
+ extern int g_vita_engine_a_on_top, g_vita_lcd_on;
+ enum { MENU_W = 570, MENU_H = 428, FPS_W = 105, FPS_H = 28 };
+ static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+@@ -79,18 +81,43 @@ static int migrate_save(void) {
+     return result;
+ }
+ 
++static int run_game(void) {
++    char* args[] = { "dqix", DQ9_DATA "dq9.nds", "app0:code", "0", "1", SAVE_PATH, NULL };
++    return dqix_main(6, args);
++}
++
++static int game_thread(SceSize size, void* arg) {
++    (void)size; (void)arg;
++    vita_fiber_pool_init();
++    return run_game();
++}
++
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.15, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.15b, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+         if (log_fd >= 0) sceIoClose(log_fd);
+         return 1;
+     }
+-    char* args[] = { "dqix", DQ9_DATA "dq9.nds", "app0:code", "0", "1", SAVE_PATH, NULL };
+-    int result = dqix_main(6, args);
++    /* v015b: the game runs in its own thread whose large stack also holds the fiber
++     * stacks (vita/coro.c): the kernel only accepts system calls made with the stack
++     * pointer inside the calling thread's stack, so fibers on heap memory crashed on
++     * the first file read. Without that thread, the game runs here with the old
++     * kernel-thread coroutines. */
++    SceUID game = sceKernelCreateThread("dq9_game", game_thread, 0x10000100, VITA_GAME_STACK, 0,
++                                        0x10000 /* CPU_MASK_USER_0 */, NULL);
++    int result = -1;
++    if (game >= 0 && sceKernelStartThread(game, 0, NULL) >= 0) {
++        sceKernelWaitThreadEnd(game, &result, NULL);
++    } else {
++        vita_log("Game thread with a %u MB stack unavailable (%08x): fast switching off\n",
++                 VITA_GAME_STACK >> 20, (unsigned)game);
++        g_vita_fiber_pool_ok = 0;
++        result = run_game();
++    }
+     vita_log("Game returned %d\n", result);
+     return result;
+ }
+@@ -133,8 +160,8 @@ void frontend_init(int argc, char** argv) {
+     if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &touch_panel) >= 0)
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+-    g_vita_fast_coro = fast_switch;
+-    vita_log("v015 settings: fast_switch=%d\n", fast_switch);
++    g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
++    vita_log("v015 settings: fast_switch=%d active=%d\n", fast_switch, g_vita_fast_coro);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
