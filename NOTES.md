@@ -68,6 +68,35 @@ Cambios:
   marcadas sin comparar 2.3 MB al final del fotograma (`runtime/gpu2d.c`, `vita/gpu.c`).
   - Con la opción en No se vuelve a la comparación anterior, que en el log sale como `compare`.
 
+### v016 — 2D en el núcleo 2, imágenes dibujadas (como DQ4), hash por línea y -O2
+
+Resultados de la v015c en el título: 23.6 fps (antes 15).
+- **Cambio rápido:** activo, con una pila de 32 MB (57 pilas de 512 KB). El ARM7 bajó de 11 ms a
+  1.4 ms.
+- **Comparación de capas:** de 32 ms a 0.06 ms. La presentación bajó de 40 a 6 ms.
+- **2D:** subió de 15 a 35 ms, porque comparar cada línea con la anterior lee memoria fuera de la
+  caché. En escenas de juego llega a 49-56 ms, y el resto a 30-40 ms.
+
+Cambios:
+- **CAMBIOS EN CAPAS 2D** (opción): `Hash por línea` (por defecto), `Comparar línea` (v015c) o
+  `Comparar todo` (v014). El hash de 64 bits de cada línea de capa evita leer memoria antigua, y una
+  línea solo se escribe si cambia.
+- **DIBUJO 2D EN NÚCLEO 2** (opción, Sí por defecto): cada línea se dibuja en un hilo del núcleo 2
+  con una copia de los registros de los dos motores y los contadores de línea. El hilo del juego
+  sigue y espera en VBlank a las últimas líneas.
+  - VRAM, paletas y OAM se leen en directo; el juego las cambia en VBlank.
+  - No se usa con captura de pantalla ni con el renderizador por software.
+  - Log: `v016 2D core 2: N lines, game thread waited N us at VBlank`.
+- **IMÁGENES DIBUJADAS** (opción): Auto (por defecto), Todas, 1 de cada 2 o 1 de cada 3.
+  - Se emulan todos los fotogramas de la DS, pero solo se dibujan (2D y presentación) algunos, como
+    en DQ4. Los fotogramas con captura siempre se dibujan.
+  - Auto ajusta dos veces por segundo según la duración media del fotograma.
+  - Los fotogramas sin dibujar se limitan a 60 por segundo.
+  - El contador muestra "emulados/dibujados", y el log
+    `Frame N: X FPS, drawn Y (frame skip ..., level L)`.
+- **Código generado a `-O2 -fno-strict-aliasing`** (`GENOPT`, sin opción de menú). Se entrega
+  también una VPK `-o1` con el código anterior para comparar.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
