@@ -104,6 +104,26 @@ Cambios:
 - **Primera prueba de la v016:** no fue representativa. El usuario tenía L pulsado al arrancar, lo
   que fuerza el renderizador por software a resolución DS y sin el 2D en el núcleo 2.
 
+### v017 — memoria rápida y perfil del juego
+
+Resultados de la v016b:
+- **Título:** 40 fps emulados (antes 23.6), 13.5 dibujados.
+- **En juego:** 20-32 emulados, 7-11 dibujados. Con "Todas", 14 fps.
+- **2D:** en el hilo del juego cuesta 0.8 ms, pero el juego espera al núcleo 2 entre 13 y 42 ms en
+  VBlank. Seguía con `line_marks=1`: la v016 guardó el valor antiguo con el formato nuevo.
+- **Fotogramas sin dibujar en juego:** 54-62 ms. El código del juego (ARM9) es ya el cuello de
+  botella; el sonido se lleva 6-7.6 ms.
+
+Cambios:
+- **MEMORIA RÁPIDA** (opción, Sí por defecto): las lecturas y escrituras del juego a la RAM principal
+  y a la DTCM (sus pilas) se hacen en línea (`runtime/cpu.h`).
+  - El resto (E/S, VRAM, etc.) y cualquier caso con vigilancia de depuración o etiquetas de texto HD
+    pasa por `mem.c` como antes, con las mismas reglas que `resolve()`.
+- **PERFIL DEL JUEGO (LOG)** (opción, No por defecto): un hilo en el núcleo 1 muestrea cada 500 us
+  la última función recompilada en la que entró el juego (`g_vita_cur_fn`, en `RECOMP_ENTER`). El
+  log lista las 12 más vistas cada 300 fotogramas (`vita/prof.c`).
+- **Ajustes:** campo de versión (17). Los ajustes de versiones anteriores pasan a "Hash por línea".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
