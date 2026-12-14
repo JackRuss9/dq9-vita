@@ -24,6 +24,7 @@ git apply ../dq9-vita/patches/dqix-vita-v015-fast-switch.patch
 git apply ../dq9-vita/patches/dqix-vita-v015b-fiber-pool.patch
 git apply ../dq9-vita/patches/dqix-vita-v015c-line-marks.patch
 git apply ../dq9-vita/patches/dqix-vita-v016-core2-frameskip-o2.patch
+git apply ../dq9-vita/patches/dqix-vita-v016b-settings.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 

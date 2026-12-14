@@ -97,6 +97,13 @@ Cambios:
 - **Código generado a `-O2 -fno-strict-aliasing`** (`GENOPT`, sin opción de menú). Se entrega
   también una VPK `-o1` con el código anterior para comparar.
 
+### v016b
+
+- **Ajustes:** las opciones guardadas por versiones anteriores a la v016 (menos de 11 campos) pasan a
+  "Hash por línea".
+- **Primera prueba de la v016:** no fue representativa. El usuario tenía L pulsado al arrancar, lo
+  que fuerza el renderizador por software a resolución DS y sin el 2D en el núcleo 2.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

@@ -1,0 +1,33 @@
+diff --git a/vita/frontend.c b/vita/frontend.c
+index a47b0b2..47d7002 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -127,7 +127,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.16, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.16b, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -164,7 +164,9 @@ static void load_settings(void) {
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+     int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0;
+-    if (fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip) >= 2) {
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip);
++    if (fields < 11) marks = 2;   /* v016b: settings from before v016 get the new default (line hash) */
++    if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+         fast_switch = fast != 0;
+@@ -205,7 +207,7 @@ void frontend_init(int argc, char** argv) {
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+-        vita_log("Software graphics forced by L at startup\n");
++        vita_log("Software graphics forced by L at startup (DS resolution, no GPU 3D, no 2D on core 2)\n");
+     } else {
+         gpu_ready = vita_gpu_init();
+     }
