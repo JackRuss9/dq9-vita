@@ -401,6 +401,33 @@ Cambios:
   - `v029 3D`: máximo de polígonos anchos, polígonos cortados, objetivo, rehechos y fotogramas
     retenidos.
 
+### v030 — Solo la pantalla visible y sonido a velocidad real
+
+Situación (logs de la v028, "Solo inferior" 16:9):
+- **Velocidad en el campo:** 24-30 fps emulados y 8-10 dibujados (Auto, nivel 2).
+- **Fotograma de muestra:** 70-80 ms. El hilo del juego espera 12-25 ms al 2D en VBlank.
+- **Sonido:** "Audio underruns" sube unas 64 veces cada ~4 s. El emulador produce el sonido al
+  ritmo del juego (~45 % de la velocidad de una DS), así que la salida se queda vacía.
+- **Bug encontrado en los ajustes:** el `fscanf` solo leía 14 campos, así que las opciones
+  posteriores siempre volvían a su valor por defecto.
+
+Cambios:
+- **DIBUJAR SOLO LA PANTALLA VISIBLE** (opción, Sí por defecto):
+  - Con "Solo superior" o "Solo inferior", el motor 2D de la pantalla que no se ve no se dibuja,
+    ni en el hilo del 2D ni en el del juego.
+  - Excepción: el motor A durante una captura de pantalla, porque el juego relee esa imagen.
+  - Es la mitad del trabajo 2D, que antes eran unos 30 ms por imagen dibujada.
+- **SONIDO A VELOCIDAD REAL** (opción, Sí por defecto):
+  - El hardware de sonido avanza `ciclos × k`, donde k es el tiempo real por fotograma emulado
+    (media móvil sobre 16.7 ms).
+  - k se corrige con el nivel de la cola de salida (objetivo: 6 bloques) y se limita entre 1 y 4.
+  - Los canales suenan a su tono sin vaciar la salida; el tempo de la música sigue al juego.
+  - No se aplica mientras una unidad de captura escribe en memoria.
+- **Log:** `v030 sound at real speed` cada 300 fotogramas, con k medio, la cola, los vacíos de la
+  salida y las líneas 2D no dibujadas.
+- **Ajustes:** versión 30, 25 campos.
+- **Menú:** 23 filas, con 20 px entre filas, y ocupa los 544 px de alto.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

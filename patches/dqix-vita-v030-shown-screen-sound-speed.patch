@@ -1,0 +1,277 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index a91f87b..d3c4af5 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -1149,7 +1149,12 @@ unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+ /* v023: the worker's own time spent drawing (us, since the last report), and how often it slept. */
+ volatile unsigned g_vita_2d_busy_us, g_vita_2d_sleeps;
+ int g_vita_worker_spin = 1;   /* v023 WORKERS STAY AWAKE: spin ~2 ms with nothing to do before sleeping */
+-typedef struct { Engine e[2]; uint8_t io[2][0x70]; uint16_t pow; int y; } Line2d;
++typedef struct { Engine e[2]; uint8_t io[2][0x70]; uint16_t pow; int y, hidden; } Line2d;
++/* v030 ONLY THE SHOWN SCREEN: with "Solo superior"/"Solo inferior" the frontend names the
++ * engine whose screen is not shown (-1: both shown); its lines are not drawn (engine A
++ * still is while a display capture runs: the game reads that picture back) */
++int g_vita_2d_hidden = -1;
++unsigned g_vita_2d_hidden_lines;
+ static Line2d s_jobs[192];
+ static atomic_uint s_posted, s_done;
+ static int s_worker_frame, s_worker_ready = -1;
+@@ -1173,7 +1178,10 @@ static int worker_main(SceSize size, void* arg) {
+         idle_since = 0;
+         uint64_t t0 = sceKernelGetSystemTimeWide();
+         Line2d* j = &s_jobs[done % 192];
+-        for (int eng = 0; eng < 2; eng++) { g_vita_2d_phase = 6; render_engine_line(&j->e[eng], eng, j->y, j->pow); }
++        for (int eng = 0; eng < 2; eng++) {
++            if (eng == j->hidden) continue;
++            g_vita_2d_phase = 6; render_engine_line(&j->e[eng], eng, j->y, j->pow);
++        }
+         g_vita_2d_phase = 0;
+         atomic_store_explicit(&s_done, ++done, memory_order_release);
+         g_vita_2d_busy_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+@@ -1202,6 +1210,8 @@ static void worker_post(int line, uint16_t pow) {
+     }
+     j->pow = pow;
+     j->y = line;
++    j->hidden = g_vita_2d_hidden;
++    if (j->hidden >= 0) ++g_vita_2d_hidden_lines;
+     atomic_store_explicit(&s_posted, seq + 1, memory_order_release);
+ }
+ 
+@@ -1247,6 +1257,9 @@ void gpu_render_line_(int line) {
+ #endif
+     for (int eng = 0; eng < 2; eng++) {
+         line_regs_pre(eng, line);
++#ifdef __vita__
++        if (draw && eng == g_vita_2d_hidden && !(eng == 0 && g_cap_active)) { ++g_vita_2d_hidden_lines; draw = 0; line_regs_post(eng, line); draw = 1; continue; }
++#endif
+         if (draw) render_engine_line(&g_eng[eng], eng, line, pow);
+         line_regs_post(eng, line);
+     }
+diff --git a/runtime/sound.c b/runtime/sound.c
+index 9b3f96b..838b5c0 100644
+--- a/runtime/sound.c
++++ b/runtime/sound.c
+@@ -442,8 +442,23 @@ static inline int snd_async(void) { return 0; }
+ static inline void snd_push(uint16_t t, uint16_t s, uint32_t a, uint32_t v) { (void)t; (void)s; (void)a; (void)v; }
+ #endif
+ 
++#ifdef __vita__
++/* v030 SOUND AT REAL SPEED: while the game runs slower than a DS, the sound hardware is
++ * advanced by real time (cycles x g_vita_snd_stretch / 65536, set each frame by the
++ * frontend): the channels keep playing at their pitch instead of the output running dry
++ * (the music's tempo follows the game). Not while a capture unit writes memory. */
++uint32_t g_vita_snd_stretch = 65536;
++static uint32_t s_stretch_rem;
++#endif
+ /* Advance the sound hardware by `cycles` (33.51 MHz bus cycles). */
+ void sound_advance(uint32_t cycles) {
++#ifdef __vita__
++    if (g_vita_snd_stretch != 65536 && !((g_io7[0x508] | g_io7[0x509]) & 0x80)) {
++        uint64_t t = (uint64_t)cycles * g_vita_snd_stretch + s_stretch_rem;
++        cycles = (uint32_t)(t >> 16);
++        s_stretch_rem = (uint32_t)(t & 0xFFFF);
++    }
++#endif
+     if (snd_async()) { snd_push(0, 0, cycles, 0); return; }
+     snd_sync();
+     sound_advance_now(cycles);
+diff --git a/vita/audio.c b/vita/audio.c
+index 012d260..d576b98 100644
+--- a/vita/audio.c
++++ b/vita/audio.c
+@@ -14,6 +14,7 @@ static atomic_uint written, consumed;
+ static atomic_int running, muted;
+ static SceUID worker = -1;
+ static int port = -1;
++unsigned vita_audio_underruns;   /* v030: since the last report (frontend) */
+ 
+ static int playback(SceSize size, void* arg) {
+     (void)size;
+@@ -43,6 +44,7 @@ static int playback(SceSize size, void* arg) {
+             tail[0] = block[(GRAIN - 1) * 2];
+             tail[1] = block[(GRAIN - 1) * 2 + 1];
+         } else {
++            if (playing) ++vita_audio_underruns;
+             if (playing && ++underruns % 64 == 0)
+                 vita_log("Audio underruns: %u\n", underruns);
+             playing = 0;
+@@ -129,6 +131,10 @@ void vita_audio_push(void) {
+     }
+ }
+ 
++/* v030: 512-frame blocks waiting for the output (0..16) */
++unsigned vita_audio_level(void) {
++    return atomic_load_explicit(&written, memory_order_relaxed) - atomic_load_explicit(&consumed, memory_order_relaxed);
++}
+ void vita_audio_mute(int mute) {
+     atomic_store(&muted, mute);
+ }
+diff --git a/vita/build.mk b/vita/build.mk
+index 610ed5d..2a840d5 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v029$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v030$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 51c3733..39b3da7 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -48,6 +48,11 @@ static int show_fps, gpu_ready, gpu_3d = 1;
+  * widescreen of DQIX Enhanced: g_wide_side DS pixels more at each side, g_wide_cull for
+  * what the game counts as in view); its screen fills the display. */
+ static int wide169 = 1;
++/* v030 */
++static int only_shown = 1, snd_realtime = 1;
++extern int g_vita_2d_hidden;
++extern unsigned g_vita_2d_hidden_lines, g_vita_snd_stretch, vita_audio_underruns;
++unsigned vita_audio_level(void);
+ extern int g_wide_side, g_wide_cull;
+ enum { WIDE_SIDE = 41 };   /* (544 / 192 * ... : 960 / (544 / 192) = 338.8 DS pixels across) */
+ static int fast_switch = 1;   /* v015: FAST SWITCHING as saved; applied at start-up */
+@@ -97,7 +102,7 @@ int vita_frame_should_draw(int must) {
+     return draw;
+ }
+ extern int g_vita_engine_a_on_top, g_vita_lcd_on;
+-enum { MENU_W = 600, MENU_H = 530, FPS_W = 140, FPS_H = 28 };
++enum { MENU_W = 600, MENU_H = 544, FPS_W = 140, FPS_H = 28 };
+ static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+ extern int g_vita_smooth_textures;
+ static int fps_tenths, drawn_tenths;
+@@ -144,7 +149,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.29, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.30, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -180,8 +185,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1;
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide);
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1;
++    /* v030: the format read only 14 of the fields (the later options always came back at their default) */
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -194,6 +200,8 @@ static void load_settings(void) {
+     g_vita_snd_busy_nowait = nowait != 0;
+     g_vita_3d_edge = edge != 0;
+     wide169 = wide != 0;
++    only_shown = shown != 0;
++    snd_realtime = realtime != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -214,7 +222,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 28 %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 30 %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime);
+     fclose(file);
+ }
+ 
+@@ -239,7 +247,7 @@ void frontend_init(int argc, char** argv) {
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+-    vita_log("v028 settings: wide169=%d\n", wide169);
++    vita_log("v028 settings: wide169=%d; v030: only_shown=%d snd_realtime=%d\n", wide169, only_shown, snd_realtime);
+     vita_log("v027 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d fast_dma=%d gx_core1=%d awake=%d sound_core3=%d layout=%s busy_nowait=%d edge3d=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout ? "WindWaker" : "v023", g_vita_snd_busy_nowait, g_vita_3d_edge);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+@@ -397,7 +405,7 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Panorámica 16:9 (modos Solo)", "Resolución", "Suavizar texturas 3D", "Rellenar borde del 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en otro núcleo", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Canal ocupado sin esperas", "Reparto de núcleos", "Perfil del juego (log)", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Panorámica 16:9 (modos Solo)", "Resolución", "Suavizar texturas 3D", "Rellenar borde del 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en otro núcleo", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Canal ocupado sin esperas", "Reparto de núcleos", "Perfil del juego (log)", "Dibujar solo la pantalla visible", "Sonido a velocidad real", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, wide169 ? "Sí" : "No", resolutions[resolution],
+@@ -416,24 +424,26 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+         g_vita_snd_busy_nowait ? "Sí" : "No",
+         g_vita_core_layout ? "Wind Waker" : "v023",
+         g_vita_game_prof ? "Sí" : "No",
++        only_shown ? "Sí" : "No",
++        snd_realtime ? "Sí" : "No",
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+-    for (unsigned y = 46 + selected * 21; y < 66 + selected * 21; ++y)
++    for (unsigned y = 46 + selected * 20; y < 66 + selected * 20; ++y)
+         for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
+               cheats ? "Trucos de combate" : "Opciones de DQIX");
+     for (unsigned i = 0; i < rows; ++i) {
+-        int y = 48 + (int)i * 21;
++        int y = 48 + (int)i * 20;
+         text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 20, 0xffffff, cheats ? cheat_names[i] : options[i]);
+         text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 20, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+-    text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 36, 22, 0xffffff, "Cruceta: ajustar     X: volver");
++    text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 30, 20, 0xffffff, "Cruceta: ajustar     X: volver");
+ }
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 21 : 20;
++    unsigned rows = cheats ? 2 : gpu_ready ? 23 : 22;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -492,6 +502,10 @@ static void settings_menu(unsigned pad, unsigned chord) {
+                 apply_core_layout();
+             } else if (selected == 19) {
+                 g_vita_game_prof = !g_vita_game_prof;
++            } else if (selected == 20) {
++                only_shown = !only_shown;
++            } else if (selected == 21) {
++                snd_realtime = !snd_realtime;
+             } else {
+                 gpu_3d = !gpu_3d;
+             }
+@@ -551,6 +565,31 @@ void frontend_frame(void) {
+     vita_audio_push();
+     fps_update(0);
+     if (gpu_ready) configure_gpu();
++    {   /* v030 ONLY THE SHOWN SCREEN */
++        int top_hidden = !layouts[layout].screens[0].w, bottom_hidden = !layouts[layout].screens[1].w;
++        int top_engine = g_vita_engine_a_on_top ? 0 : 1;
++        g_vita_2d_hidden = !only_shown ? -1 : top_hidden ? top_engine : bottom_hidden ? 1 - top_engine : -1;
++    }
++    {   /* v030 SOUND AT REAL SPEED: real time per emulated frame (smoothed), nudged by how full the output is */
++        static uint64_t last; static float avg;
++        uint64_t now = sceKernelGetSystemTimeWide();
++        if (last) {
++            float dt = (float)(now - last); if (dt > 100000.0f) dt = 100000.0f;
++            avg = avg > 0.0f ? avg + (dt - avg) * 0.125f : dt;
++        }
++        last = now;
++        float k = avg / 16715.0f;
++        k *= 1.0f + (6.0f - (float)vita_audio_level()) * 0.04f;
++        if (k < 1.0f) k = 1.0f; else if (k > 4.0f) k = 4.0f;
++        g_vita_snd_stretch = snd_realtime ? (unsigned)(k * 65536.0f) : 65536u;
++        static float ksum; static unsigned kn;
++        ksum += k; ++kn;
++        if (g_frame % 300 == 0 && kn) {
++            vita_log("v030 sound at real speed %d: stretch avg %.2f, output %u blocks, underruns %u; hidden engine %d, %u lines not drawn\n",
++                     snd_realtime, ksum / kn, vita_audio_level(), vita_audio_underruns, g_vita_2d_hidden, g_vita_2d_hidden_lines);
++            ksum = 0; kn = 0; vita_audio_underruns = 0; g_vita_2d_hidden_lines = 0;
++        }
++    }
+     if (show_fps) {
+         char label[32];
+         if (drawn_tenths && drawn_tenths + 5 < fps_tenths)
