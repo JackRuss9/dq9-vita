@@ -1,0 +1,211 @@
+diff --git a/runtime/io.c b/runtime/io.c
+index 334adc0..e1cee2f 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -123,6 +123,12 @@ static int dma_timing(Core* k, uint32_t ctl) {
+     switch ((ctl >> 28) & 3) { case 0: return DMA_IMMEDIATE; case 1: return DMA_VBLANK; case 2: return DMA_CARD; default: return 6; }
+ }
+ 
++#ifdef __vita__
++int g_vita_fast_dma = 1;
++unsigned g_vita_dma_fast_blocks, g_vita_dma_fast_fifo;
++uint8_t* mem9_ptr(uint32_t a, int write);
++extern uint32_t g_mem_rwatch, g_mem_watch;
++#endif
+ static void dma_run(Core* k, int ch) {
+     Dma* d = &k->dma[ch];
+     const Bus* b = k->bus;
+@@ -134,6 +140,40 @@ static void dma_run(Core* k, int ch) {
+     uint32_t s = d->src, t = d->dst;
+ #ifdef DQIX_PIXDBG
+     { const char* e = getenv("DQIX_DMALOG"); if (e && k->id == 0 && g_frame >= strtoull(e, NULL, 10) && g_frame <= strtoull(e, NULL, 10) + 2) fprintf(stderr, "[f%llu l%u] DMA%d %08x -> %08x x%u (%s)\n", (unsigned long long)g_frame, g_vcount, ch, s, t, count, word ? "32" : "16"); }
++#endif
++#ifdef __vita__
++    /* v020 FAST DMA (g_vita_fast_dma): ARM9 transfers between plain memory are copied with
++     * memcpy in blocks that stay inside one 1 KB page of both source and destination (no
++     * bank, mirror or region change inside one), and transfers into the geometry FIFO
++     * hand each word straight to gx_write. Overlapping copies, HD text tags, debug watches
++     * and anything else keep the word-by-word path. */
++    if (g_vita_fast_dma && k->id == 0 && !g_tx_any && !g_mem_watch && !g_mem_rwatch && sctl != 3 && !((s | t) & (uint32_t)(step - 1))) {
++        uint32_t bytes = count * (uint32_t)step;
++        if (sctl == 0 && (dctl == 0 || dctl == 3) && ((s ^ t) >> 24 || s + bytes <= t || t + bytes <= s)) {
++            uint32_t done = 0;
++            while (done < bytes) {
++                uint32_t n = bytes - done, ps = 0x400 - (s & 0x3FF), pt = 0x400 - (t & 0x3FF);
++                if (n > ps) n = ps;
++                if (n > pt) n = pt;
++                uint8_t* src = mem9_ptr(s, 0);
++                uint8_t* dst = mem9_ptr(t, 1);
++                if (!src || !dst) break;
++                memcpy(dst, src, n);
++                s += n; t += n; done += n;
++                ++g_vita_dma_fast_blocks;
++            }
++            count -= done / (uint32_t)step;
++        } else if (word && dctl == 2 && (t & ~0x3Fu) == 0x04000400u && sctl != 2) {
++            for (; count; --count) {
++                uint8_t* src = mem9_ptr(s, 0);
++                if (!src) break;
++                uint32_t v; memcpy(&v, src, 4);
++                gx_write(0x400, v);
++                if (sctl == 0) s += 4; else s -= 4;
++                ++g_vita_dma_fast_fifo;
++            }
++        }
++    }
+ #endif
+     for (uint32_t i = 0; i < count; i++) {
+         if (word) b->w32(t, b->r32(s)); else b->w16(t, b->r16(s));
+@@ -209,6 +249,9 @@ static void vita_profile_new_frame(void) {
+         vita_log("v015 frame %llu: total %u us, rest %u us, switches %u (fast %d)\n",
+                  (unsigned long long)(g_frame - 1), frame_us, frame_us > known ? frame_us - known : 0,
+                  g_vita_coro_switches - sample_switches, g_vita_fast_coro);
++        vita_log("v020 fast DMA %d: %u blocks of up to 1 KB, %u words to the geometry FIFO (since last report)\n",
++                 g_vita_fast_dma, g_vita_dma_fast_blocks, g_vita_dma_fast_fifo);
++        g_vita_dma_fast_blocks = g_vita_dma_fast_fifo = 0;
+     }
+     sample_frame = g_frame % 300 == 60;
+     if (sample_frame) {
+diff --git a/runtime/mem.c b/runtime/mem.c
+index 7d13ff8..1f38242 100644
+--- a/runtime/mem.c
++++ b/runtime/mem.c
+@@ -221,6 +221,10 @@ void mem_write32(uint32_t a, uint32_t v) {
+     if (p) { uint32_t o; memcpy(&o, p, 4); memcpy(p, &v, 4); tx_write_v(a, 4, o ^ v); } else LOG_WARN("write32 to unmapped %08x = %08x\n", a, v);
+ }
+ 
++/* v020: the host pointer behind an ARM9 address of plain memory (main RAM, VRAM, palette,
++ * OAM, TCM...), or NULL for I/O and anything unmapped; for the DMA fast path in io.c. */
++uint8_t* mem9_ptr(uint32_t a, int write) { return (a >> 24) == 4 ? NULL : resolve(a, write); }
++
+ /* Bank access for the graphics engines (extended palettes, texture slots). */
+ uint8_t* vram_bank(int b) { return &g_vram[bank_off[b]]; }
+ uint32_t vram_bank_size(int b) { return bank_size[b]; }
+diff --git a/vita/build.mk b/vita/build.mk
+index 21543f5..9000d47 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v019$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v020$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -29,7 +29,7 @@ LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.19 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.20 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 5fe170e..167a18b 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -48,7 +48,7 @@ extern int g_vita_fast_coro, g_vita_fiber_pool_ok;
+ void vita_fiber_pool_init(void);
+ extern int g_vita_line_marks, g_vita_2d_worker, g_vita_frame_drawn;
+ extern unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+-extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring;
++extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma;
+ void vita_prof_frame(int report);
+ /* v016 FRAME SKIP (like DQ4's picture rate): every DS frame is run, but only some are
+  * drawn (2D lines and presentation), so the game and its sound keep closer to full
+@@ -129,7 +129,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.19, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.20, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -165,12 +165,13 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1;
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring);
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1;
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma);
+     if (fields < 12 || version < 17) marks = 2;   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+     g_vita_tex_ring = ring != 0;
++    g_vita_fast_dma = fdma != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -191,7 +192,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 19 %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 20 %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma);
+     fclose(file);
+ }
+ 
+@@ -208,7 +209,7 @@ void frontend_init(int argc, char** argv) {
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+-    vita_log("v019 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring);
++    vita_log("v020 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d fast_dma=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+@@ -365,7 +366,7 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "Perfil del juego (log)", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Perfil del juego (log)", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, resolutions[resolution],
+@@ -377,25 +378,26 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+         g_vita_fast_mem ? "Sí" : "No",
+         g_vita_fast_mix ? "Sí" : "No",
+         g_vita_tex_ring ? "Sí" : "No",
++        g_vita_fast_dma ? "Sí" : "No",
+         g_vita_game_prof ? "Sí" : "No",
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+-    for (unsigned y = 58 + selected * 33; y < 89 + selected * 33; ++y)
++    for (unsigned y = 56 + selected * 31; y < 85 + selected * 31; ++y)
+         for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
+               cheats ? "Trucos de combate" : "Opciones de DQIX");
+     for (unsigned i = 0; i < rows; ++i) {
+-        int y = 62 + (int)i * 33;
+-        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 24, 0xffffff, cheats ? cheat_names[i] : options[i]);
+-        text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 24, 0xffffff, cheats ? cheat_values[i] : values[i]);
++        int y = 60 + (int)i * 31;
++        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 22, 0xffffff, cheats ? cheat_names[i] : options[i]);
++        text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 22, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 36, 22, 0xffffff, "Cruceta: ajustar     X: volver");
+ }
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 13 : 12;
++    unsigned rows = cheats ? 2 : gpu_ready ? 14 : 13;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -436,6 +438,8 @@ static void settings_menu(unsigned pad, unsigned chord) {
+             } else if (selected == 10) {
+                 g_vita_tex_ring = !g_vita_tex_ring;
+             } else if (selected == 11) {
++                g_vita_fast_dma = !g_vita_fast_dma;
++            } else if (selected == 12) {
+                 g_vita_game_prof = !g_vita_game_prof;
+             } else {
+                 gpu_3d = !gpu_3d;

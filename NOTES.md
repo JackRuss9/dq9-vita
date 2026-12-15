@@ -175,6 +175,29 @@ Cambios:
 - **Descartado por ahora:** dividir el 2D de las dos pantallas en dos núcleos. El renderizador comparte
   búferes estáticos y tablas de texto HD entre motores, y habría que separarlos con cuidado.
 
+### v020 — DMA rápido
+
+Resultados de la v019 en juego:
+- **Velocidad:** 21-25 fps emulados.
+- **Subidas de capa:** 1.7-6 ms (antes 15-18).
+- **Resolución:** subir a nativa de Vita apenas cambia los fps; el límite es la CPU.
+
+Perfil por punto de llamada:
+- **`ConfigureDMATransferAtomic+0x18`:** 10-16 % de todo el tiempo. Ahí se arranca una DMA, y el
+  emulador hace la copia entera palabra a palabra, con dos llamadas indirectas y la decodificación
+  completa de la dirección.
+- **`SubmitCommandToGeometryFifo+0xd8`:** 4-6 %. Son DMA a la FIFO de geometría.
+- **`ReadBlocksFromCartridge`:** hasta 5.7 % mientras carga.
+
+Cambios:
+- **DMA RÁPIDO** (opción, Sí por defecto). Solo para las DMA del ARM9:
+  - Entre memoria normal (RAM, VRAM, paletas, OAM), copia con `memcpy` en bloques que no cruzan una
+    página de 1 KB (sin cambios de banco ni espejo dentro de un bloque).
+  - Hacia la FIFO de geometría, pasa cada palabra directamente a `gx_write`.
+  - Se descartan los solapamientos, las etiquetas de texto HD, las vigilancias de depuración, las
+    direcciones desalineadas y las direcciones no mapeadas; esos casos siguen el camino de siempre.
+  - Log: `v020 fast DMA`, con los bloques y palabras de cada informe.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
