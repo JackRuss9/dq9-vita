@@ -1,0 +1,211 @@
+diff --git a/vita/build.mk b/vita/build.mk
+index 49ce42c..3492316 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v026$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v027$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -29,7 +29,7 @@ LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.26 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.27 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 08ad45d..31c10f8 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -34,6 +34,7 @@ static const struct {
+     {"Superior grande", {{0, 0, 725, 544}, {725, 0, 235, 176}}},
+     {"Táctil grande", {{0, 0, 235, 176}, {235, 0, 725, 544}}},
+     {"Solo superior", {{117, 0, 725, 544}, {0, 0, 0, 0}}},
++    {"Solo inferior", {{0, 0, 0, 0}, {117, 0, 725, 544}}},    /* v027 */
+ };
+ enum { LAYOUT_COUNT = sizeof layouts / sizeof layouts[0] };
+ static uint32_t* pixels;
+@@ -48,7 +49,7 @@ extern int g_vita_fast_coro, g_vita_fiber_pool_ok;
+ void vita_fiber_pool_init(void);
+ extern int g_vita_line_marks, g_vita_2d_worker, g_vita_frame_drawn;
+ extern unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+-extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_snd_busy_nowait;
++extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_snd_busy_nowait, g_vita_3d_edge;
+ /* v024 CORE LAYOUT: 1 = like Wind Waker (0 game, 1 graphics: the 2D, 2 geometry, 3 sound),
+  * 0 = v023 (1 geometry, 2 the 2D, 3 audio output only). Applied at once to running threads. */
+ int g_vita_core_layout = 1;
+@@ -137,7 +138,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.26, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.27, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -173,8 +174,8 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1;
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait);
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1;
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -185,6 +186,7 @@ static void load_settings(void) {
+     g_vita_sound_async = snd != 0;
+     g_vita_core_layout = cores != 0;
+     g_vita_snd_busy_nowait = nowait != 0;
++    g_vita_3d_edge = edge != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -205,7 +207,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 26 %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 27 %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge);
+     fclose(file);
+ }
+ 
+@@ -222,7 +224,7 @@ void frontend_init(int argc, char** argv) {
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+-    vita_log("v026 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d fast_dma=%d gx_core1=%d awake=%d sound_core3=%d layout=%s busy_nowait=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout ? "WindWaker" : "v023", g_vita_snd_busy_nowait);
++    vita_log("v027 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d fast_dma=%d gx_core1=%d awake=%d sound_core3=%d layout=%s busy_nowait=%d edge3d=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout ? "WindWaker" : "v023", g_vita_snd_busy_nowait, g_vita_3d_edge);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+@@ -379,11 +381,11 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en otro núcleo", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Canal ocupado sin esperas", "Reparto de núcleos", "Perfil del juego (log)", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Rellenar borde del 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en otro núcleo", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Canal ocupado sin esperas", "Reparto de núcleos", "Perfil del juego (log)", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, resolutions[resolution],
+-        g_vita_smooth_textures ? "Sí" : "No", show_fps ? "Sí" : "No",
++        g_vita_smooth_textures ? "Sí" : "No", g_vita_3d_edge ? "Sí" : "No", show_fps ? "Sí" : "No",
+         fast_switch == g_vita_fast_coro ? (fast_switch ? "Sí" : "No") : (fast_switch ? "Sí (al reiniciar)" : "No (al reiniciar)"),
+         g_vita_line_marks == 3 ? "Hash NEON" : g_vita_line_marks == 2 ? "Hash por línea" : g_vita_line_marks ? "Comparar línea" : "Comparar todo",
+         g_vita_2d_worker ? "Sí" : "No",
+@@ -401,12 +403,12 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+-    for (unsigned y = 48 + selected * 23; y < 69 + selected * 23; ++y)
++    for (unsigned y = 46 + selected * 22; y < 66 + selected * 22; ++y)
+         for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
+               cheats ? "Trucos de combate" : "Opciones de DQIX");
+     for (unsigned i = 0; i < rows; ++i) {
+-        int y = 50 + (int)i * 23;
++        int y = 48 + (int)i * 22;
+         text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 20, 0xffffff, cheats ? cheat_names[i] : options[i]);
+         text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 20, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+@@ -415,7 +417,7 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 19 : 18;
++    unsigned rows = cheats ? 2 : gpu_ready ? 20 : 19;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -440,35 +442,37 @@ static void settings_menu(unsigned pad, unsigned chord) {
+             } else if (selected == 2) {
+                 g_vita_smooth_textures = !g_vita_smooth_textures;
+             } else if (selected == 3) {
+-                show_fps = !show_fps;
++                g_vita_3d_edge = !g_vita_3d_edge;
+             } else if (selected == 4) {
+-                fast_switch = !fast_switch;
++                show_fps = !show_fps;
+             } else if (selected == 5) {
+-                g_vita_line_marks = (int)cycle((unsigned)g_vita_line_marks, 4, left);
++                fast_switch = !fast_switch;
+             } else if (selected == 6) {
+-                g_vita_2d_worker = !g_vita_2d_worker;
++                g_vita_line_marks = (int)cycle((unsigned)g_vita_line_marks, 4, left);
+             } else if (selected == 7) {
+-                skip_mode = cycle(skip_mode, SKIP_MODES, left);
++                g_vita_2d_worker = !g_vita_2d_worker;
+             } else if (selected == 8) {
+-                g_vita_fast_mem = !g_vita_fast_mem;
++                skip_mode = cycle(skip_mode, SKIP_MODES, left);
+             } else if (selected == 9) {
+-                g_vita_fast_mix = !g_vita_fast_mix;
++                g_vita_fast_mem = !g_vita_fast_mem;
+             } else if (selected == 10) {
+-                g_vita_tex_ring = !g_vita_tex_ring;
++                g_vita_fast_mix = !g_vita_fast_mix;
+             } else if (selected == 11) {
+-                g_vita_fast_dma = !g_vita_fast_dma;
++                g_vita_tex_ring = !g_vita_tex_ring;
+             } else if (selected == 12) {
+-                g_vita_gx_async = !g_vita_gx_async;
++                g_vita_fast_dma = !g_vita_fast_dma;
+             } else if (selected == 13) {
+-                g_vita_worker_spin = !g_vita_worker_spin;
++                g_vita_gx_async = !g_vita_gx_async;
+             } else if (selected == 14) {
+-                g_vita_sound_async = !g_vita_sound_async;
++                g_vita_worker_spin = !g_vita_worker_spin;
+             } else if (selected == 15) {
+-                g_vita_snd_busy_nowait = !g_vita_snd_busy_nowait;
++                g_vita_sound_async = !g_vita_sound_async;
+             } else if (selected == 16) {
++                g_vita_snd_busy_nowait = !g_vita_snd_busy_nowait;
++            } else if (selected == 17) {
+                 g_vita_core_layout = !g_vita_core_layout;
+                 apply_core_layout();
+-            } else if (selected == 17) {
++            } else if (selected == 18) {
+                 g_vita_game_prof = !g_vita_game_prof;
+             } else {
+                 gpu_3d = !gpu_3d;
+diff --git a/vita/gpu.c b/vita/gpu.c
+index 03a6078..ef65239 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -22,6 +22,7 @@ static GLuint layers[2], line_regs[2];
+  * the next one and the CPU writes into it, straight from g_vita_layers, the layers it does
+  * not yet hold (linear RGBA, rows of 256 pixels: the same layout). */
+ int g_vita_tex_ring = 1;
++int g_vita_3d_edge = 1;   /* v027 */
+ enum { RING = 4 };
+ typedef struct { GLuint tex[RING]; uint8_t* ptr[RING]; unsigned ver[RING][8]; unsigned cur; int ok; } TexRing;
+ static TexRing layer_ring[2], screen_ring[2];
+@@ -459,8 +460,17 @@ static void append_vertex(const SVtx* src, float alpha, float inv_w, float inv_h
+     unsigned i = vertices++;
+     float w = src->iw > 0 ? 1.0f / src->iw : 1;
+     float z = src->zn < 1.0f ? src->zn : 1.0f;
+-    positions[i * 4] = (src->x * (2.0f / width) - 1.0f) * w;
+-    positions[i * 4 + 1] = (src->y * (2.0f / DS_H) - 1.0f) * w;
++    /* v027 FILL 3D EDGE (g_vita_3d_edge): the DS's viewport ends at 255/191 and it fills
++     * that last pixel; scaled up, geometry ending there left its last column (and row)
++     * uncovered, showing the clear colour (DQIX's magenta) as a thin line. Vertices on
++     * the edge are moved onto it. */
++    float vx = src->x, vy = src->y;
++    if (g_vita_3d_edge) {
++        if (vx >= (float)(width - 1)) vx = (float)width;
++        if (vy >= (float)(DS_H - 1)) vy = (float)DS_H;
++    }
++    positions[i * 4] = (vx * (2.0f / width) - 1.0f) * w;
++    positions[i * 4 + 1] = (vy * (2.0f / DS_H) - 1.0f) * w;
+     positions[i * 4 + 2] = (z * 2.0f - 1.0f) * w;
+     positions[i * 4 + 3] = w;
+     uvs[i * 2] = src->s * inv_w;

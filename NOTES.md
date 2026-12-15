@@ -327,6 +327,25 @@ Cambios:
 - **Menú:** la opción se renombra a "Geometría 3D en otro núcleo" (con el reparto Wind Waker va en el
   núcleo 2).
 
+### v027 — "Solo inferior" y borde del 3D
+
+Resultados de la v026:
+- **Velocidad:** título a 56 fps emulados; en juego, 28-36 emulados con picos de 40.
+- **Esperas del juego al sonido:** 0.
+- **Hilo del 2D:** el hash de línea baja del 16 % al 8 % de su trabajo.
+- **Avisos del usuario:**
+  - Una línea lila de un píxel en el borde derecho.
+  - Pide la disposición "Solo inferior".
+
+Cambios:
+- **Pantallas:** nueva disposición "Solo inferior". El táctil sigue la pantalla 1, como antes.
+- **RELLENAR BORDE DEL 3D** (opción, Sí por defecto):
+  - El viewport de la DS acaba en 255/191 y rellena ese último píxel.
+  - Al escalar, la geometría que llegaba al borde dejaba sin cubrir la última columna y la última
+    fila, y se veía el color de fondo del 3D (magenta en DQIX).
+  - Ahora los vértices que están en el borde (`x >= ancho-1`, `y >= 191`) se llevan al borde exacto
+    (`append_vertex`).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
