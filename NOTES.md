@@ -222,6 +222,25 @@ Cambios:
 - **Log:** `v021 geometry core 1`, con las palabras en cola, las esperas y el tiempo esperando en el
   fotograma de muestra.
 
+### v022 — GXSTAT sin esperas
+
+Resultados de la v021:
+- **Geometría en el núcleo 1:** funciona y baja `ConfigureDMATransferAtomic` del 15 % al 4-5 %. Los
+  fps no se mueven (22-23 en juego): unas 100 esperas por fotograma, unos 8 ms.
+- **Nuevos puntos calientes:**
+  - `func_020ca25c+0xc` (8-10 %): el manejador de la IRQ de la FIFO 3D, que lee y escribe GXSTAT
+    solo para el modo de IRQ (bits 30-31).
+  - `func_020c56c0` (4 %): sondeo del bit "test ocupado" de GXSTAT.
+  - `TestVisible` (3 %): tests de caja.
+
+Cambios:
+- **Bits 30-31 de GXSTAT:** pasan a ser solo del hilo del juego (`gx_irqmode`). Escribir GXSTAT sin
+  el bit 15 (confirmar error de pila) ya no espera a la cola.
+- **Lectura de GXSTAT con comandos pendientes:** responde "ocupado" (bit 0, bit 27, FIFO no vacía)
+  sin esperar, como una DS real, y el juego vuelve a preguntar. Con la cola vacía, el valor es exacto.
+- **Log:** `v022 geometry waits` desglosa las esperas por causa (lectura, GXSTAT ack, etiquetas,
+  VBlank, línea 215, captura, otra) y cuenta las respuestas "ocupado".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

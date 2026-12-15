@@ -30,16 +30,17 @@ git apply ../dq9-vita/patches/dqix-vita-v018-profile-sound.patch
 git apply ../dq9-vita/patches/dqix-vita-v019-tex-ring-callsites.patch
 git apply ../dq9-vita/patches/dqix-vita-v020-fast-dma.patch
 git apply ../dq9-vita/patches/dqix-vita-v021-geometry-core1.patch
+git apply ../dq9-vita/patches/dqix-vita-v022-gxstat-no-wait.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-The game code is built at `-O2`; `make -f vita/build.mk GENOPT=-O1` builds the earlier `-O1` variant (`build/dq9-vita-m5-v021-o1.vpk`).
+The game code is built at `-O2`; `make -f vita/build.mk GENOPT=-O1` builds the earlier `-O1` variant (`build/dq9-vita-m5-v022-o1.vpk`).
 
 Optional LiveArea (bubble icon, background, start gate; not kept in git): put `icon0.png`, `bg.png`,
 `startup.png` and `template.xml` in a folder and rebuild the package with
 `make -f vita/build.mk LIVEAREA=/path/to/folder`.
 
-Install `build/dq9-vita-m5-v021.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m5-v022.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
