@@ -346,6 +346,36 @@ Cambios:
   - Ahora los vértices que están en el borde (`x >= ancho-1`, `y >= 191`) se llevan al borde exacto
     (`append_vertex`).
 
+### v028 — Panorámica 16:9 en los modos "Solo"
+
+Resultado de la v027: la línea del borde derecho sigue viéndose, a veces blanca y a veces lila. El
+usuario pide 16:9 real (no estirado) en "Solo superior" / "Solo inferior". En DQIX el juego va en la
+pantalla inferior y el mapa en la superior.
+
+Cambios:
+- **PANORÁMICA 16:9 (MODOS SOLO)** (opción 1 del menú, Sí por defecto). Usa la panorámica que DQIX
+  Enhanced ya trae en el runtime compartido:
+  - `g_wide_side = 41`: 338 píxeles DS de ancho = 960×544 a la escala de 544/192.
+  - `g_wide_cull`: el box test del juego cuenta como visible lo que cae en los laterales.
+  - El frontend lo pone en `configure_gpu()` solo con GPU y con una disposición de una pantalla.
+- **GPU:**
+  - El render 3D mide `ancho pedido × frame->width / 256`.
+  - `rt_side` guarda el lateral con el que se hizo.
+  - La pantalla del motor A con 3D se compone directamente sobre los 960×544.
+  - Una pantalla sin 3D sigue en 4:3 con bandas.
+- **Compositor (`u_view`):**
+  - En el centro, el 2D de la DS. El 3D se muestrea en su posición ancha.
+  - En los laterales, las capas 2D de la columna 1 o 254 (no la 0/255). El 3D se ve si la BG0 está
+    en la ventana y por encima de toda capa 2D opaca de esa columna. Si no, negro con el brillo
+    maestro de la línea.
+- **Log:**
+  - `v028 widescreen: on/off`.
+  - `v028 wide: N frames wide, M frames 4:3`.
+  - **Diagnóstico de la línea**, por motor: líneas con distinta ventana en las columnas 254 y 255,
+    líneas con el 3D desplazado (BG0HOFS), líneas en modo 3D y líneas con distinta presencia de capas
+    en 254/255.
+- El menú pasa a 21 filas, con 21 px entre filas.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
