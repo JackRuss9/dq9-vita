@@ -144,6 +144,37 @@ Cambios:
 - **MEZCLA DE SONIDO RÁPIDA** (opción, Sí por defecto): los canales 4-15 parados no se procesan. El
   resultado es exactamente el mismo, porque un canal parado suma 0.
 
+### v019 — texturas en anillo y perfil por punto de llamada
+
+Resultados de la v018 en juego (perfil por categorías):
+
+| Categoría | Peso |
+|---|---|
+| Código ARM9 | 40-47 % |
+| Líneas (2D, temporizadores, 3D y espera al núcleo 2) | 26-32 % |
+| Sonido | 12-16 % |
+| Frontend | 6-10 % |
+| ARM7 | 4 % |
+
+- **`DisableIRQInterrupts`:** 14-16 % de todas las muestras. Es la sección crítica genérica del SO
+  del juego, con más de 200 llamadores; el tiempo es del código que sigue a la llamada.
+- **Subida de una capa 2D cambiada:** 15-18 ms. La causa está en vitaGL: `glTexSubImage2D` sobre una
+  textura usada en los últimos 4 fotogramas reserva una nueva y copia la vieja entera (1.2 MB),
+  leyendo de memoria de GPU.
+- **Sonido:** con la mezcla rápida, 1.0 ms en el título; en juego sigue en 6-8 ms porque hay muchos
+  canales sonando.
+
+Cambios:
+- **TEXTURAS EN ANILLO** (opción, Sí por defecto): 4 texturas por pantalla para las capas y otras 4
+  para la pantalla completa por software. Un fotograma con cambios usa la siguiente, y la CPU escribe
+  directamente en su memoria las capas que le faltan (por versión de capa), sin `glTexSubImage2D` ni
+  copias desde la GPU.
+- **Perfil:** `RECOMP_ENTER` guarda también la dirección de retorno (`g_vita_cur_lr`). El log lista
+  los 12 puntos de llamada del ARM9 más vistos, con la función que los contiene, para saber qué
+  código sigue a `DisableIRQInterrupts` y similares.
+- **Descartado por ahora:** dividir el 2D de las dos pantallas en dos núcleos. El renderizador comparte
+  búferes estáticos y tablas de texto HD entre motores, y habría que separarlos con cuidado.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

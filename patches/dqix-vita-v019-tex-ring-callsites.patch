@@ -1,0 +1,430 @@
+diff --git a/runtime/cpu.h b/runtime/cpu.h
+index 5d94ea8..483d753 100644
+--- a/runtime/cpu.h
++++ b/runtime/cpu.h
+@@ -42,6 +42,7 @@ extern uint32_t g_dtcm_base, g_overlay_area_start, g_overlay_area_end, g_overlay
+ extern int g_dtcm_enabled, g_tx_any, g_vita_fast_mem;
+ extern uint32_t g_mem_rwatch, g_mem_watch;
+ extern unsigned g_vita_cur_fn;     /* v017: the last function entered (the profile samples it) */
++extern unsigned g_vita_cur_lr;     /* v019: and where its caller goes on after it returns */
+ static inline uint8_t* mem_fast_rd(uint32_t a) {
+     if (__builtin_expect(!g_vita_fast_mem || g_mem_rwatch, 0)) return 0;
+     if (g_dtcm_enabled && (a & ~0x3FFFu) == g_dtcm_base) return &g_dtcm[a & 0x3FFFu];
+@@ -214,7 +215,7 @@ void recomp_trace_enter(uint32_t addr);
+ int gx_tag_begin(int tag);
+ void gx_tag_end(int previous);
+ #define RECOMP_CYC(n) (g_cyc += (n))
+-#define RECOMP_ENTER(a) do { g_vita_cur_fn = (a); if (__builtin_expect(g_cyc >= CYC_SYNC, 0)) recomp_budget_expired(c); RECOMP_TRACE_HOOK(a); } while (0)
++#define RECOMP_ENTER(a) do { g_vita_cur_fn = (a); g_vita_cur_lr = c->r[14]; if (__builtin_expect(g_cyc >= CYC_SYNC, 0)) recomp_budget_expired(c); RECOMP_TRACE_HOOK(a); } while (0)
+ #define RECOMP_LOOP() do { if (__builtin_expect(g_cyc >= CYC_SYNC, 0)) recomp_loop_expired(c); } while (0)
+ 
+ #define COND_EQ (c->z)
+diff --git a/runtime/dispatch.c b/runtime/dispatch.c
+index facfa13..9f3fe22 100644
+--- a/runtime/dispatch.c
++++ b/runtime/dispatch.c
+@@ -173,6 +173,16 @@ static const char* name_in(Table* t, uint32_t addr) {
+ }
+ const char* recomp_func_name(uint32_t addr) { return name_in(&g_t9, addr); }
+ const char* recomp7_func_name(uint32_t addr) { return name_in(&g_t7, addr); }
++/* v019: the ARM9 function whose code holds addr (the nearest start at or below it), for the profile. */
++const char* recomp_func_containing(uint32_t addr, uint32_t* start) {
++    const RecompFunc* best = NULL;
++    for (unsigned i = 0; i < g_t9.count; ++i) {
++        uint32_t a = g_t9.funcs[i].addr & ~1u;
++        if (a <= addr && (!best || a > (best->addr & ~1u))) best = &g_t9.funcs[i];
++    }
++    *start = best ? best->addr & ~1u : 0;
++    return best ? best->name : "?";
++}
+ 
+ /* Optional profile of function entries: DQIX_PROF="first_frame,last_frame". */
+ #define PROF_N 65536
+diff --git a/runtime/mem.c b/runtime/mem.c
+index f37316e..7d13ff8 100644
+--- a/runtime/mem.c
++++ b/runtime/mem.c
+@@ -17,7 +17,7 @@ uint32_t g_dtcm_base = 0x027E0000;
+ int g_itcm_enabled = 1, g_dtcm_enabled = 1;
+ uint32_t g_overlay_area_start, g_overlay_area_end, g_overlay_gen;
+ int g_vita_fast_mem = 1;
+-unsigned g_vita_cur_fn, g_vita_cur_fn7;
++unsigned g_vita_cur_fn, g_vita_cur_fn7, g_vita_cur_lr;
+ 
+ /* ---------------------------------------------------------------- VRAM
+  * Nine banks (A..I). Each engine/region view is a table of 16 KB pages
+diff --git a/runtime/threads.c b/runtime/threads.c
+index 0650975..19fd604 100644
+--- a/runtime/threads.c
++++ b/runtime/threads.c
+@@ -298,14 +298,15 @@ void arm7_run(void) {
+     g_in_arm7 = 1;
+     g_arm9_resume = &g_ts9.cur->co;
+ #ifdef __vita__
+-    extern unsigned g_vita_cur_fn, g_vita_cur_fn7;
+-    unsigned arm9_fn = g_vita_cur_fn;   /* v018: the profile keeps the ARM9's function across the ARM7's run */
++    extern unsigned g_vita_cur_fn, g_vita_cur_fn7, g_vita_cur_lr;
++    unsigned arm9_fn = g_vita_cur_fn, arm9_lr = g_vita_cur_lr;   /* v018: the profile keeps the ARM9's function across the ARM7's run */
+     g_vita_cur_fn = g_vita_cur_fn7;
+ #endif
+     coro_switch(g_arm9_resume, &g_ts7.cur->co);
+ #ifdef __vita__
+     g_vita_cur_fn7 = g_vita_cur_fn;
+     g_vita_cur_fn = arm9_fn;
++    g_vita_cur_lr = arm9_lr;
+ #endif
+     g_in_arm7 = 0;
+ }
+diff --git a/vita/build.mk b/vita/build.mk
+index d40aed9..21543f5 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v018$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v019$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -29,7 +29,7 @@ LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.18 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.19 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 656a1ea..5fe170e 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -48,7 +48,7 @@ extern int g_vita_fast_coro, g_vita_fiber_pool_ok;
+ void vita_fiber_pool_init(void);
+ extern int g_vita_line_marks, g_vita_2d_worker, g_vita_frame_drawn;
+ extern unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+-extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix;
++extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring;
+ void vita_prof_frame(int report);
+ /* v016 FRAME SKIP (like DQ4's picture rate): every DS frame is run, but only some are
+  * drawn (2D lines and presentation), so the game and its sound keep closer to full
+@@ -129,7 +129,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.18, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.19, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -165,11 +165,12 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1;
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix);
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1;
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring);
+     if (fields < 12 || version < 17) marks = 2;   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
++    g_vita_tex_ring = ring != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -190,7 +191,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 18 %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 19 %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring);
+     fclose(file);
+ }
+ 
+@@ -207,7 +208,7 @@ void frontend_init(int argc, char** argv) {
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+-    vita_log("v018 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix);
++    vita_log("v019 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring);
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+@@ -364,7 +365,7 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Perfil del juego (log)", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "Perfil del juego (log)", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, resolutions[resolution],
+@@ -375,16 +376,17 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+         skip_names[skip_mode],
+         g_vita_fast_mem ? "Sí" : "No",
+         g_vita_fast_mix ? "Sí" : "No",
++        g_vita_tex_ring ? "Sí" : "No",
+         g_vita_game_prof ? "Sí" : "No",
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+-    for (unsigned y = 60 + selected * 35; y < 93 + selected * 35; ++y)
++    for (unsigned y = 58 + selected * 33; y < 89 + selected * 33; ++y)
+         for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
+               cheats ? "Trucos de combate" : "Opciones de DQIX");
+     for (unsigned i = 0; i < rows; ++i) {
+-        int y = 64 + (int)i * 35;
++        int y = 62 + (int)i * 33;
+         text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 24, 0xffffff, cheats ? cheat_names[i] : options[i]);
+         text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 24, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+@@ -393,7 +395,7 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 12 : 11;
++    unsigned rows = cheats ? 2 : gpu_ready ? 13 : 12;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -432,6 +434,8 @@ static void settings_menu(unsigned pad, unsigned chord) {
+             } else if (selected == 9) {
+                 g_vita_fast_mix = !g_vita_fast_mix;
+             } else if (selected == 10) {
++                g_vita_tex_ring = !g_vita_tex_ring;
++            } else if (selected == 11) {
+                 g_vita_game_prof = !g_vita_game_prof;
+             } else {
+                 gpu_3d = !gpu_3d;
+diff --git a/vita/gpu.c b/vita/gpu.c
+index f276432..03a6078 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -15,6 +15,19 @@ static int ready, rt_valid, rt_stencil, rt_w, rt_h, premultiplied;
+ static int wanted_w = DS_W, wanted_h = DS_H;
+ static GLuint prog_poly, prog_screen, prog_mix, fbo, depth, rt, screen[2], overlay_tex;
+ static GLuint layers[2], line_regs[2];
++/* v019 TEXTURE RING (g_vita_tex_ring): glTexSubImage2D on a texture the GPU used in the last
++ * 4 frames makes vitaGL allocate a new one and copy the whole old one out of GPU memory
++ * (1.2 MB for a screen's 6 layers: 15-18 ms each time a 2D layer changed, 3.7 ms for a
++ * fallback screen). Instead each screen has 4 textures used in turn; a changed frame takes
++ * the next one and the CPU writes into it, straight from g_vita_layers, the layers it does
++ * not yet hold (linear RGBA, rows of 256 pixels: the same layout). */
++int g_vita_tex_ring = 1;
++enum { RING = 4 };
++typedef struct { GLuint tex[RING]; uint8_t* ptr[RING]; unsigned ver[RING][8]; unsigned cur; int ok; } TexRing;
++static TexRing layer_ring[2], screen_ring[2];
++static GLuint plain_layers[2], plain_screen[2];
++static unsigned layer_ver[2][8], screen_ver[2];
++static GLuint ring_make(TexRing* r, int w, int h, GLenum fmt);
+ static GLuint compose_tex[2], compose_fbo[2];
+ static int compose_available[2], compose_valid[2];
+ static unsigned compose_scene[2], scene_stamp;
+@@ -200,6 +213,30 @@ static GLuint make_texture(int w, int h, GLenum fmt, const void* data) {
+     return id;
+ }
+ 
++static GLuint ring_make(TexRing* r, int w, int h, GLenum fmt) {
++    r->ok = 1;
++    for (int i = 0; i < RING; ++i) {
++        r->tex[i] = make_texture(w, h, fmt, NULL);
++        r->ptr[i] = vglGetTexDataPointer(GL_TEXTURE_2D);
++        if (!r->ptr[i]) r->ok = 0;
++        for (int k = 0; k < 8; ++k) r->ver[i][k] = ~0u;
++    }
++    r->cur = 0;
++    return r->tex[0];
++}
++
++/* The next texture of the ring, brought up to date: part k (size bytes at k * size) is
++ * copied from src[k] where the texture's version differs from want[k]. */
++static GLuint ring_update(TexRing* r, unsigned parts, const unsigned* want, const void* const* src, size_t size) {
++    r->cur = (r->cur + 1) % RING;
++    for (unsigned k = 0; k < parts; ++k) {
++        if (r->ver[r->cur][k] == want[k]) continue;
++        memcpy(r->ptr[r->cur] + k * size, src[k], size);
++        r->ver[r->cur][k] = want[k];
++    }
++    return r->tex[r->cur];
++}
++
+ static void upload(GLuint id, int w, int h, GLenum fmt, const void* data) {
+     bind_texture(0, id);
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, data);
+@@ -267,10 +304,12 @@ int vita_gpu_init(void) {
+     mix_premultiplied = glGetUniformLocation(prog_mix, "u_premultiplied");
+     uint32_t white = 0xffffffffu;
+     white_tex = make_texture(1, 1, GL_RGBA, &white);
+-    screen[0] = make_texture(DS_W, DS_H, GL_BGRA, NULL);
+-    screen[1] = make_texture(DS_W, DS_H, GL_BGRA, NULL);
++    screen[0] = plain_screen[0] = make_texture(DS_W, DS_H, GL_BGRA, NULL);
++    screen[1] = plain_screen[1] = make_texture(DS_W, DS_H, GL_BGRA, NULL);
+     for (int i = 0; i < 2; ++i) {
+-        layers[i] = make_texture(DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA, NULL);
++        layers[i] = plain_layers[i] = make_texture(DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA, NULL);
++        ring_make(&layer_ring[i], DS_W, DS_H * VITA_LAYER_COUNT, GL_RGBA);
++        ring_make(&screen_ring[i], DS_W, DS_H, GL_BGRA);
+         line_regs[i] = make_texture(VITA_LINE_REGS, DS_H, GL_RGBA, NULL);
+         compose_tex[i] = make_texture(DS_W, DS_H, GL_RGBA, NULL);
+         glGenFramebuffers(1, &compose_fbo[i]);
+@@ -280,6 +319,7 @@ int vita_gpu_init(void) {
+     }
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+     vita_log("GPU composition cache: A %d, B %d\n", compose_available[0], compose_available[1]);
++    vita_log("v019 texture ring: layers %d %d, screens %d %d\n", layer_ring[0].ok, layer_ring[1].ok, screen_ring[0].ok, screen_ring[1].ok);
+     toon_tex = make_texture(32, 1, GL_RGBA, NULL);
+     decoded = malloc(1024 * 1024 * 4);
+     if (!decoded || !render_target(DS_W, DS_H)) return 0;
+@@ -590,6 +630,34 @@ static LayerUpdate upload_layers(int engine, UploadStats* stats) {
+         layers_valid[engine] &= ~layers_valid_marks[engine];
+         layers_valid_marks[engine] = 0;
+     }
++    if (g_vita_tex_ring && g_vita_line_marks && layer_ring[engine].ok) {
++        int changed = 0;
++        if (layers[engine] == plain_layers[engine]) {   /* (back) into the ring: what it holds is stale */
++            for (int i = 0; i < RING; ++i) for (int k = 0; k < 8; ++k) layer_ring[engine].ver[i][k] = ~0u;
++            changed = 1;
++        }
++        const void* src[VITA_LAYER_COUNT];
++        for (unsigned layer = 0; layer < VITA_LAYER_COUNT; ++layer) {
++            unsigned bit = 1u << layer;
++            src[layer] = g_vita_layers[engine][layer][0];
++            if ((layers_valid[engine] & bit) && !(g_vita_layer_dirty[engine] & bit)) continue;
++            ++layer_ver[engine][layer];
++            layers_valid[engine] |= bit;
++            layers_valid_marks[engine] |= bit;
++            ++stats->layer_uploads;
++            stats->bytes += layer_bytes;
++            changed = 1;
++        }
++        if (changed || layers[engine] != layer_ring[engine].tex[layer_ring[engine].cur]) {
++            layers[engine] = ring_update(&layer_ring[engine], VITA_LAYER_COUNT, layer_ver[engine], src, layer_bytes);
++            update.changed = 1;
++        }
++        goto layers_done;
++    }
++    if (layer_ring[engine].ok && layers[engine] != plain_layers[engine]) {
++        layers[engine] = plain_layers[engine];   /* back from the ring: the plain texture is stale */
++        layers_valid[engine] = 0;
++    }
+     for (unsigned layer = 0; layer < VITA_LAYER_COUNT; ++layer) {
+         const uint32_t* src = g_vita_layers[engine][layer][0];
+         uint32_t* cache = cached_layers[engine][layer][0];
+@@ -611,6 +679,7 @@ static LayerUpdate upload_layers(int engine, UploadStats* stats) {
+         stats->bytes += layer_bytes;
+     }
+ 
++layers_done:
+     g_vita_layer_dirty[engine] = 0;
+     const size_t reg_bytes = sizeof cached_regs[engine];
+     if (!regs_valid[engine] || !cached_equal(stats, cached_regs[engine][0], regs[0], reg_bytes)) {
+@@ -636,10 +705,23 @@ typedef struct {
+     int direct;
+ } ScreenDraw;
+ 
++/* A whole DS screen (software composition) into screen[i]: the next texture of its ring
++ * (v019), or the plain texture. */
++static void upload_screen(int i) {
++    if (g_vita_tex_ring && screen_ring[i].ok) {
++        const void* src[1] = { g_screen[i] };
++        ++screen_ver[i];
++        screen[i] = ring_update(&screen_ring[i], 1, &screen_ver[i], src, sizeof g_screen[i]);
++        return;
++    }
++    screen[i] = plain_screen[i];
++    upload(screen[i], DS_W, DS_H, GL_BGRA, g_screen[i]);
++}
++
+ static ScreenDraw prepare_screen(int screen_index, int engine, UploadStats* stats) {
+     if (!g_vita_layer_frame || !has_frame) {
+         compose_valid[engine] = 0;
+-        upload(screen[screen_index], DS_W, DS_H, GL_BGRA, g_screen[screen_index]);
++        upload_screen(screen_index);
+         ++stats->fallback_screens;
+         stats->bytes += sizeof g_screen[screen_index];
+         return (ScreenDraw){screen[screen_index], 0};
+@@ -647,7 +729,7 @@ static ScreenDraw prepare_screen(int screen_index, int engine, UploadStats* stat
+ 
+     LayerUpdate update = upload_layers(engine, stats);
+     if (update.fallback) {
+-        upload(screen[screen_index], DS_W, DS_H, GL_BGRA, g_screen[screen_index]);
++        upload_screen(screen_index);
+         ++stats->fallback_screens;
+         stats->bytes += sizeof g_screen[screen_index];
+     }
+diff --git a/vita/prof.c b/vita/prof.c
+index c43e79f..2963d6f 100644
+--- a/vita/prof.c
++++ b/vita/prof.c
+@@ -12,13 +12,14 @@
+ #include <string.h>
+ #include "vita_frontend.h"
+ 
+-extern unsigned g_vita_cur_fn;
++extern unsigned g_vita_cur_fn, g_vita_cur_lr;
++const char* recomp_func_containing(uint32_t addr, uint32_t* start);
+ extern volatile int g_vita_where;
+ const char* recomp_func_name(uint32_t addr);
+ const char* recomp7_func_name(uint32_t addr);
+ int g_vita_game_prof;
+ enum { SLOTS = 4096, WHERE = 5 };
+-static uint32_t addr_of[2][SLOTS], hits[2][SLOTS];
++static uint32_t addr_of[3][SLOTS], hits[3][SLOTS];   /* ARM9 functions, ARM7 functions, ARM9 call sites (v019) */
+ static volatile unsigned total, where_hits[WHERE];
+ static SceUID sampler = -1;
+ static const char* const where_names[WHERE] = { "ARM9 code", "ARM7 code", "sound", "lines (2D, timers)", "frontend" };
+@@ -37,10 +38,11 @@ static int sample_thread(SceSize size, void* arg) {
+         sceKernelDelayThread(500);
+         if (!g_vita_game_prof) continue;
+         int where = g_vita_where;
+-        uint32_t a = g_vita_cur_fn;
++        uint32_t a = g_vita_cur_fn, lr = g_vita_cur_lr;
+         if (where < 0 || where >= WHERE) where = 3;
+         ++where_hits[where];
+         if (where <= 1) count(where, a);
++        if (where == 0) count(2, lr & ~1u);
+         ++total;
+     }
+     return 0;
+@@ -52,8 +54,14 @@ static void top(int cpu, int n, unsigned all) {
+         for (int i = 0; i < SLOTS; ++i) if (hits[cpu][i] && (best < 0 || hits[cpu][i] > hits[cpu][best])) best = i;
+         if (best < 0) break;
+         uint32_t a = addr_of[cpu][best];
+-        vita_log("    %4.1f%%  %08x %s\n", hits[cpu][best] * 100.0 / all, (unsigned)a,
+-                 cpu ? recomp7_func_name(a) : recomp_func_name(a));
++        if (cpu == 2) {
++            uint32_t start;
++            const char* name = recomp_func_containing(a, &start);
++            vita_log("    %4.1f%%  %08x in %s+0x%x\n", hits[cpu][best] * 100.0 / all, (unsigned)a, name, (unsigned)(a - start));
++        } else {
++            vita_log("    %4.1f%%  %08x %s\n", hits[cpu][best] * 100.0 / all, (unsigned)a,
++                     cpu ? recomp7_func_name(a) : recomp_func_name(a));
++        }
+         hits[cpu][best] = 0;
+     }
+ }
+@@ -64,17 +72,19 @@ void vita_prof_frame(int report) {
+         sampler = sceKernelCreateThread("dq9_prof", sample_thread, 0x10000100 - 4, 16 * 1024, 0,
+                                         0x20000 /* CPU_MASK_USER_1 */, NULL);
+         if (sampler >= 0) sceKernelStartThread(sampler, 0, NULL);
+-        vita_log("v018 game profile sampler on core 1: %08x\n", (unsigned)sampler);
++        vita_log("v019 game profile sampler on core 1: %08x\n", (unsigned)sampler);
+         return;
+     }
+     if (!report || !total) return;
+     unsigned n = total;
+-    vita_log("v018 game profile: %u samples:", n);
++    vita_log("v019 game profile: %u samples:", n);
+     for (int w = 0; w < WHERE; ++w) vita_log(" %s %.1f%%", where_names[w], where_hits[w] * 100.0 / n);
+     vita_log("\n  ARM9 functions (share of all samples):\n");
+     top(0, 10, n);
+     vita_log("  ARM7 functions:\n");
+     top(1, 4, n);
++    vita_log("  ARM9 call sites (where the caller goes on after the last call):\n");
++    top(2, 12, n);
+     memset(hits, 0, sizeof hits);
+     memset(addr_of, 0, sizeof addr_of);
+     memset((void*)where_hits, 0, sizeof where_hits);
