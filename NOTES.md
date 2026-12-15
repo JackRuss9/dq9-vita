@@ -308,6 +308,25 @@ Cambios:
   reparto.
 - **Capas apagadas:** usan un hash precalculado de línea vacía, sin calcularlo cada vez.
 
+### v026 — hash NEON y "canal ocupado" sin esperas
+
+Resultados de la v025:
+- **Geometría en otro núcleo:** activada da 28-34 fps emulados; desactivada, 24-27.
+- **Hilo del 2D:** fondos 48 %, sprites 18 %, salida de capas 17 %, hash de línea 16 %. La salida y
+  el hash son trabajo propio del port.
+- **ARM7:** sube al 8-10 % porque espera al núcleo de sonido en las lecturas de "canal ocupado"
+  (~15 por fotograma).
+
+Cambios:
+- **CAMBIOS EN CAPAS 2D:** nuevo modo "Hash NEON" (por defecto), con 4 carriles por 2 cadenas de
+  multiplicar-sumar, 8 píxeles por paso. "Hash por línea" sigue disponible. Los ajustes anteriores a
+  la v026 pasan a NEON.
+- **CANAL OCUPADO SIN ESPERAS** (opción, Sí por defecto). Si la última escritura de control del canal
+  sigue en cola, se responde con su bit 31; si no, con el estado actual del núcleo de sonido, sin
+  esperar.
+- **Menú:** la opción se renombra a "Geometría 3D en otro núcleo" (con el reparto Wind Waker va en el
+  núcleo 2).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
