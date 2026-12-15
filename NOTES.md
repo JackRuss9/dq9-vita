@@ -241,6 +241,27 @@ Cambios:
 - **Log:** `v022 geometry waits` desglosa las esperas por causa (lectura, GXSTAT ack, etiquetas,
   VBlank, línea 215, captura, otra) y cuenta las respuestas "ocupado".
 
+### v023 — núcleos siempre despiertos y su tiempo real de trabajo
+
+Resultados de la v022:
+- **Esperas a la geometría:** casi desaparecen (0-2 por fotograma), pero hay hasta 4000 respuestas
+  "ocupado" por fotograma.
+- **Fps sin cambios:** 23-25 en juego, igual con la opción en Sí que en No. Cada test de caja
+  (`TestVisible`) necesita toda la geometría anterior procesada: es un límite del propio juego.
+- **Nuevo cuello de botella:** la espera al 2D del núcleo 2 en VBlank, de 10-31 ms por fotograma
+  dibujado. Incluso en el título espera 18-20 ms, cuando en el hilo principal el 2D costaba 15 ms.
+- **Sospecha:** los hilos auxiliares se dormían tras 4000 vueltas en vacío
+  (`sceKernelDelayThread(100)`) y tardaban más en despertar.
+
+Cambios:
+- **NÚCLEOS SIEMPRE DESPIERTOS** (opción, Sí por defecto): los hilos del 2D (núcleo 2) y de la
+  geometría (núcleo 1) giran en vacío unos 2 ms antes de dormir. El hilo de geometría procesa de una
+  vez todo lo encolado.
+- **Log:** `v023 workers` muestra el tiempo real de trabajo de cada núcleo auxiliar y cuántas veces
+  durmió.
+- **Descartado:** repartir el 2D de las dos pantallas en dos núcleos. Con el texto HD activo (siempre
+  en juego), el renderizador escribe tablas compartidas desde el dibujo.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
