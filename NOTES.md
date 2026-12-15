@@ -428,6 +428,45 @@ Cambios:
 - **Ajustes:** versión 30, 25 campos.
 - **Menú:** 23 filas, con 20 px entre filas, y ocupa los 544 px de alto.
 
+### v031 — Optimizaciones generales: memoria, 2D y audio
+
+Revisión del código (válida con una pantalla o con dos):
+- **Accesos a memoria del juego:** en el código generado, `mem_read32_i`/`mem_write32_i` (las
+  `static inline` de `cpu.h`) no se integraban a `-O2`.
+  - Cada carga o guardado del ARM9 era una llamada a una copia por fichero de unas 25
+    instrucciones, que leía 4-6 variables globales (`g_vita_fast_mem`, `g_mem_rwatch`,
+    `g_dtcm_enabled`, `g_dtcm_base`, `g_overlay_area_*`), cada una con `movw`/`movt`.
+  - Más de la mitad de todas las llamadas del código generado (6347 de 11320 en `main_05.c`) eran
+    estos accesos.
+- **Fondos 2D:** se hacían píxel a píxel, con una llamada a `vram_ptr` (en `mem.c`) por tile para
+  el mapa y otra para la fila del tile, más varias ramas de texto HD por píxel. Los sprites y los
+  fondos afines llamaban a `vram_ptr` **por píxel**.
+- **Audio:** `vita_audio_push` (remuestrear a 48 kHz) corría en el hilo del juego. El log mide unos
+  4 ms en el fotograma de muestra.
+
+Cambios:
+- **MEMORIA RÁPIDA 2** (la opción "Memoria rápida" sigue mandando):
+  - Las comprobaciones se juntan en una estructura `g_fm`, recalculada cuando cambia algo (CP15,
+    overlays, menú y una vez por fotograma). Una región que no puede ir por el camino rápido recibe
+    un valor que ninguna dirección cumple.
+  - Camino rápido: unas 13 instrucciones y 1-2 cargas.
+  - Escrituras a la RAM principal: solo salen del camino rápido en una página de 4 KB con etiquetas
+    de texto HD.
+  - El código ARM7 nunca usa la DTCM del ARM9.
+  - Se compila con `-DVITA_FM_CALL`: helpers pequeños llamados, no integrados. Integrarlos duplicaba
+    el código (`main_05.o`: 1.0 MB frente a 0.33 MB).
+  - El código total baja de 20.4 MB a 13.5 MB, así que entra más en caché.
+- **FONDOS Y SPRITES 2D RÁPIDOS** (opción, Sí por defecto):
+  - Una fila de tile sin texto HD se hace de una vez.
+  - Si está toda transparente (la mayoría de capas de interfaz), solo se limpia.
+  - Las lecturas de VRAM de fondos, fondos afines y sprites pasan por una caché de una página de
+    16 KB.
+- **SALIDA DE AUDIO EN NÚCLEO 3** (opción, Sí por defecto): el hilo de salida (núcleo 3) remuestrea
+  las muestras él mismo antes de cada bloque. El hilo del juego ya no lo hace.
+- **Log:** `v031 fast memory ...`, `fast BG: N tile rows, M empty` y `v031 audio output pulls`.
+- **Ajustes:** versión 31, 27 campos.
+- **Menú:** 25 filas, con 18 px entre filas y letra de 18.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
