@@ -1,0 +1,184 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index 23968e9..b5c5932 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -492,7 +492,22 @@ unsigned g_vita_layer_dirty[2];
+  * the cache (2.3 MB a frame); a 64-bit hash of each layer line is kept instead, and a
+  * line is written only when its hash changes. */
+ static uint32_t s_line_hash[2][6][192][2];
++static uint32_t s_zero_hash[2];          /* v025: the hash of a line of zeros (a layer that is off), worked out once */
++static inline void put_zero_line(uint32_t* out, int eng, unsigned layer, int y) {
++    if (!s_zero_hash[0] && !s_zero_hash[1]) {
++        uint32_t h1 = 0x811C9DC5u, h2 = 0x9E3779B9u;
++        for (int x = 0; x < 256; ++x) { h1 = h1 + (h1 << 5); h2 = (h2 + (h2 << 3)) + (uint32_t)x; }
++        s_zero_hash[0] = h1; s_zero_hash[1] = h2;
++    }
++    uint32_t* h = s_line_hash[eng][layer][y];
++    if (h[0] == s_zero_hash[0] && h[1] == s_zero_hash[1]) return;
++    h[0] = s_zero_hash[0]; h[1] = s_zero_hash[1];
++    memset(out, 0, 256 * sizeof *out);
++    g_vita_layer_dirty[eng] |= 1u << layer;
++}
++extern volatile int g_vita_2d_phase;
+ static inline void put_line(uint32_t* out, const uint32_t* line, int eng, unsigned layer, int y) {
++    g_vita_2d_phase = 5;
+     if (g_vita_line_marks == 2) {
+         uint32_t h1 = 0x811C9DC5u, h2 = 0x9E3779B9u;
+         for (int x = 0; x < 256; ++x) {
+@@ -501,6 +516,7 @@ static inline void put_line(uint32_t* out, const uint32_t* line, int eng, unsign
+             h2 = (h2 + (h2 << 3)) + (v ^ (uint32_t)x);   /* h2 * 9 + (v ^ x) */
+         }
+         uint32_t* h = s_line_hash[eng][layer][y];
++        g_vita_2d_phase = 4;
+         if (h[0] == h1 && h[1] == h2) return;
+         h[0] = h1; h[1] = h2;
+         memcpy(out, line, 256 * sizeof *out);
+@@ -679,6 +695,10 @@ static void emit_gpu_layers(Engine* e, int eng, int y, const BgLine bg[4], const
+     for (unsigned i = 0; i < 4; ++i) {
+         uint32_t line[256];
+         order |= (uint32_t)(4 - i + (3 - (R16(e, 0x08 + 2 * i) & 3)) * 5) << (i * 8);
++        if ((!bg_on[i] || (i == 0 && bg_3d)) && g_vita_line_marks == 2) {
++            put_zero_line(g_vita_layers[eng][i][y], eng, i, y);       /* v025: a layer that is off */
++            continue;
++        }
+         if (!bg_on[i] || (i == 0 && bg_3d)) {
+             memset(line, 0, sizeof line);
+         } else {
+@@ -717,7 +737,12 @@ static void emit_gpu_layers(Engine* e, int eng, int y, const BgLine bg[4], const
+ }
+ #endif
+ 
++/* v025: what the 2D drawing is doing, sampled by the game profile (vita/prof.c):
++ * 0 idle, 1 BGs, 2 sprites, 3 windows, 4 layer output, 5 line hash, 6 rest of the line. */
++volatile int g_vita_2d_phase;
++#define PHASE(n) (g_vita_2d_phase = (n))
+ static void compose_line(Engine* e, int eng, int y, uint32_t disp, uint32_t* line6, uint32_t* dst, uint16_t mb) {
++    PHASE(1);
+ 
+     int mode = disp & 7;
+     static BgLine bgl[4];
+@@ -742,12 +767,14 @@ static void compose_line(Engine* e, int eng, int y, uint32_t disp, uint32_t* lin
+         if (mos) { bg_mosaic_x(&bgl[bg], R16(e, 0x4C) & 15); bgl[bg].tagged = 0; }
+     }
+     int obj_on = (disp >> 12) & 1;
++    PHASE(2);
+     if (obj_on) { render_objs(e, eng, y, &objl); obj_mosaic_x(&objl, (R16(e, 0x4C) >> 8) & 15); if ((R16(e, 0x4C) >> 8) & 15) objl.tagged = 0; }
+     { static int lg = -1; if (lg < 0) lg = getenv("DQIX_MOSAICLOG") != NULL;
+       if (lg && R16(e, 0x4C)) { int use = 0; for (int bg = 0; bg < 4; bg++) if (bg_on[bg] && (R16(e, 0x08 + bg * 2) & 0x40)) use = 1;
+           static uint64_t last = ~0ull; if (use && g_frame != last) { last = g_frame; fprintf(stderr, "mosaic f%llu eng %d reg %04x\n", (unsigned long long)g_frame, eng, R16(e, 0x4C)); } } }
+ 
+     /* windows */
++    PHASE(3);
+     uint8_t winmask[256];
+     int win_any = (disp >> 13) & 7;
+     uint16_t winin = R16(e, 0x48), winout = R16(e, 0x4A);
+@@ -774,8 +801,10 @@ static void compose_line(Engine* e, int eng, int y, uint32_t disp, uint32_t* lin
+     uint32_t backdrop = to6(pal16(e->pal)) | 0x20000000u;
+ #ifdef __vita__
+     if (g_vita_layer_frame && dst) {
++        PHASE(4);
+         emit_gpu_layers(e, eng, y, bgl, bg_on, &objl, obj_on, winmask,
+                         bg_3d, backdrop, bldcnt, eva, evb, evy, mb);
++        PHASE(6);
+         return;
+     }
+ #endif
+@@ -1115,7 +1144,8 @@ static int worker_main(SceSize size, void* arg) {
+         idle_since = 0;
+         uint64_t t0 = sceKernelGetSystemTimeWide();
+         Line2d* j = &s_jobs[done % 192];
+-        for (int eng = 0; eng < 2; eng++) render_engine_line(&j->e[eng], eng, j->y, j->pow);
++        for (int eng = 0; eng < 2; eng++) { g_vita_2d_phase = 6; render_engine_line(&j->e[eng], eng, j->y, j->pow); }
++        g_vita_2d_phase = 0;
+         atomic_store_explicit(&s_done, ++done, memory_order_release);
+         g_vita_2d_busy_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+     }
+diff --git a/vita/build.mk b/vita/build.mk
+index 8d59095..5e79a47 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v024$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v025$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -29,7 +29,7 @@ LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.24 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.25 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+index ab366d8..96260dc 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -137,7 +137,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.24, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.25, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+diff --git a/vita/prof.c b/vita/prof.c
+index 2963d6f..327a245 100644
+--- a/vita/prof.c
++++ b/vita/prof.c
+@@ -14,7 +14,9 @@
+ 
+ extern unsigned g_vita_cur_fn, g_vita_cur_lr;
+ const char* recomp_func_containing(uint32_t addr, uint32_t* start);
+-extern volatile int g_vita_where;
++extern volatile int g_vita_where, g_vita_2d_phase;
++static volatile unsigned phase_hits[7], phase_total;
++static const char* const phase_names[7] = { "idle", "BGs", "sprites", "windows", "layer output", "line hash", "rest of the line" };
+ const char* recomp_func_name(uint32_t addr);
+ const char* recomp7_func_name(uint32_t addr);
+ int g_vita_game_prof;
+@@ -43,6 +45,8 @@ static int sample_thread(SceSize size, void* arg) {
+         ++where_hits[where];
+         if (where <= 1) count(where, a);
+         if (where == 0) count(2, lr & ~1u);
++        int ph = g_vita_2d_phase;                                    /* v025: the 2D drawing thread too */
++        if (ph >= 0 && ph < 7) { ++phase_hits[ph]; ++phase_total; }
+         ++total;
+     }
+     return 0;
+@@ -72,12 +76,12 @@ void vita_prof_frame(int report) {
+         sampler = sceKernelCreateThread("dq9_prof", sample_thread, 0x10000100 - 4, 16 * 1024, 0,
+                                         0x20000 /* CPU_MASK_USER_1 */, NULL);
+         if (sampler >= 0) sceKernelStartThread(sampler, 0, NULL);
+-        vita_log("v019 game profile sampler on core 1: %08x\n", (unsigned)sampler);
++        vita_log("v025 game profile sampler on core 1: %08x\n", (unsigned)sampler);
+         return;
+     }
+     if (!report || !total) return;
+     unsigned n = total;
+-    vita_log("v019 game profile: %u samples:", n);
++    vita_log("v025 game profile: %u samples:", n);
+     for (int w = 0; w < WHERE; ++w) vita_log(" %s %.1f%%", where_names[w], where_hits[w] * 100.0 / n);
+     vita_log("\n  ARM9 functions (share of all samples):\n");
+     top(0, 10, n);
+@@ -87,6 +91,14 @@ void vita_prof_frame(int report) {
+     top(2, 12, n);
+     memset(hits, 0, sizeof hits);
+     memset(addr_of, 0, sizeof addr_of);
++    if (phase_total) {
++        unsigned busy = phase_total - phase_hits[0];
++        vita_log("  2D drawing thread: busy %.1f%% of the time; of that:", phase_total ? busy * 100.0 / phase_total : 0.0);
++        for (int i = 1; i < 7; ++i) vita_log(" %s %.1f%%", phase_names[i], busy ? phase_hits[i] * 100.0 / busy : 0.0);
++        vita_log("\n");
++    }
++    memset((void*)phase_hits, 0, sizeof phase_hits);
++    phase_total = 0;
+     memset((void*)where_hits, 0, sizeof where_hits);
+     total = 0;
+ }

@@ -293,6 +293,21 @@ Cambios:
     juego.
 - **Log:** `v024 layout`, con el tiempo de trabajo del núcleo de sonido y las esperas.
 
+### v025 — fases del 2D en el perfil
+
+Resultados de la v024:
+- **En juego:** 27-31 fps emulados (antes 22-25), 9-11 dibujados.
+- **Sonido:** en el hilo del juego baja de 6-7 ms a 0.6 ms; el núcleo 3 lo hace en unos 7 ms por
+  fotograma. Unas 15 esperas por fotograma, por las lecturas de "canal ocupado".
+- **2D:** unos 37 ms por imagen dibujada, igual en el núcleo 1 que en el 2. Es el propio dibujo,
+  caro en juego, y no el núcleo. El juego le espera 10-24 ms en VBlank.
+
+Cambios:
+- **Perfil:** el muestreador mira también la fase del hilo del 2D (`g_vita_2d_phase`): fondos,
+  sprites, ventanas, salida de capas, hash de línea y resto. El informe da el % de tiempo ocupado y su
+  reparto.
+- **Capas apagadas:** usan un hash precalculado de línea vacía, sin calcularlo cada vez.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
