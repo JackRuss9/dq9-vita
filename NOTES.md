@@ -198,6 +198,30 @@ Cambios:
     direcciones desalineadas y las direcciones no mapeadas; esos casos siguen el camino de siempre.
   - Log: `v020 fast DMA`, con los bloques y palabras de cada informe.
 
+### v021 — geometría 3D en el núcleo 1
+
+Resultados de la v020:
+- **DMA rápido:** funciona, con miles de bloques y hasta 1.8 millones de palabras a la FIFO por
+  informe.
+- **`ConfigureDMATransferAtomic+0x18`:** se queda en 10-15 % con la opción en Sí y en No. Tras
+  desactivar interrupciones, esa función escribe los registros de DMA. Si el destino es la FIFO de
+  geometría, el emulador ejecuta en ese momento todos los comandos 3D: matrices, luces, recorte y
+  lista de polígonos (`gpu3d.c`, `exec`). Ese 15 %, más el 5 % de `SubmitCommandToGeometryFifo`, es
+  el motor de geometría de la DS.
+
+Cambios:
+- **GEOMETRÍA 3D EN NÚCLEO 1** (opción, Sí por defecto). Los comandos a la FIFO y a los puertos
+  (0x400-0x5FF) van a una cola de 64K entradas que ejecuta un hilo en el núcleo 1, mientras el juego
+  sigue.
+- **Esperas a la cola (`vita_gx_sync`):** el hilo del juego espera a que se vacíe antes de:
+  - cualquier lectura de registros del motor (GXSTAT, resultados, matrices);
+  - escrituras a GXSTAT;
+  - etiquetas de texto HD (`gx_tag_begin`/`end`);
+  - VBlank (cambio de lista), la línea 215 (dibujo 3D) y las capturas del 3D.
+- **Doble búfer:** la lista que se dibuja es el otro banco.
+- **Log:** `v021 geometry core 1`, con las palabras en cola, las esperas y el tiempo esperando en el
+  fotograma de muestra.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
