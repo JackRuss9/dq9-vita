@@ -376,6 +376,31 @@ Cambios:
     en 254/255.
 - El menú pasa a 21 filas, con 21 px entre filas.
 
+### v029 — Arreglos de la panorámica
+
+Resultado de la v028:
+- **El 16:9 funciona**, a 25-30 fps emulados en el campo.
+- **El log se escribía en cada fotograma:** `configure_gpu()` corre en cada fotograma.
+- **La línea sigue en el borde derecho del todo** (foto del usuario), y el diagnóstico no ve nada
+  en las columnas 254/255 de la DS. Sale con objetivos de 725 y 957 de ancho y no con 480 ("Lado a
+  lado"). Sospecha: vitaGL alinea las filas de las texturas a 8 píxeles (`VGL_ALIGN(w, 8)`).
+- **Cuelgue al pasar de "Solo inferior" a "Lado a lado":** abort en `_free_r` (desde `draw_n`), con
+  el heap corrupto (píxeles RGBA sobre la cabecera de un bloque). Justo antes se rehicieron dos
+  objetivos 3D seguidos (633×360 y 480×360).
+
+Cambios:
+- **gpu3d.c, `gl_frame`:** la lista ancha admite hasta 6144 polígonos, pero `g_gl_polys` y
+  `g_gl_order` solo 2048. Ahora se cortan en `POLY_MAX`. Antes se desbordaban sobre lo que les
+  sigue en memoria (`g_ui_*`, `g_renderer3d`...).
+- **Objetivo 3D:**
+  - Con RELLENAR BORDE, el ancho se redondea a un múltiplo de 8 (725 → 728, 957 → 960).
+  - Un tamaño nuevo solo se aplica si se mantiene 2 fotogramas, así se evitan los objetivos
+    intermedios de un cambio de disposición.
+- **Log:**
+  - `v028 widescreen` solo cuando cambia.
+  - `v029 3D`: máximo de polígonos anchos, polígonos cortados, objetivo, rehechos y fotogramas
+    retenidos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
