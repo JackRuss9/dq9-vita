@@ -1,0 +1,412 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index ef0f5dd..23968e9 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -1084,6 +1084,7 @@ int draw_skipped(void) {
+ #include <stdatomic.h>
+ void vita_log(const char* fmt, ...);
+ int g_vita_2d_worker = 1;
++SceUID g_vita_2d_thread = -1;
+ int g_vita_frame_drawn = 1;               /* v016 FRAME SKIP: this frame is drawn (vita/frontend.c) */
+ int vita_frame_should_draw(int must);
+ unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+@@ -1123,10 +1124,12 @@ static int worker_main(SceSize size, void* arg) {
+ 
+ static int worker_start(void) {
+     if (s_worker_ready >= 0) return s_worker_ready;
++    extern int g_vita_core_layout;
+     SceUID t = sceKernelCreateThread("dq9_2d", worker_main, 0x10000100, 256 * 1024, 0,
+-                                     0x40000 /* CPU_MASK_USER_2 */, NULL);
++                                     g_vita_core_layout ? 0x20000 : 0x40000 /* v024: core 1 (Wind Waker layout) or 2 */, NULL);
++    g_vita_2d_thread = t;
+     s_worker_ready = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0;
+-    vita_log("v016 2D worker on core 2: %s (%08x)\n", s_worker_ready ? "running" : "unavailable", (unsigned)t);
++    vita_log("v016 2D worker: %s (%08x)\n", s_worker_ready ? "running" : "unavailable", (unsigned)t);
+     return s_worker_ready;
+ }
+ 
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 58d70eb..44c5b53 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -952,6 +952,7 @@ static void gx_write_now(u32 off, u32 v) {
+ #include <stdatomic.h>
+ void vita_log(const char* fmt, ...);
+ int g_vita_gx_async = 1;
++SceUID g_vita_gx_thread = -1;
+ unsigned g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us;
+ /* v022: waits by cause: 0 register read, 1 GXSTAT write (stack ack), 2 HD text tag,
+  * 3 VBlank, 4 scanline 215, 5 3D capture, 6 other write; and GXSTAT reads answered "busy". */
+@@ -1015,10 +1016,12 @@ void gx_write(u32 off, u32 v) {
+ #ifdef __vita__
+     if (g_vita_gx_async && off >= 0x400 && off < 0x600) {
+         if (gx_worker_state < 0) {
++            extern int g_vita_core_layout;
+             SceUID t = sceKernelCreateThread("dq9_gx", gx_worker, 0x10000100, 256 * 1024, 0,
+-                                             0x20000 /* CPU_MASK_USER_1 */, NULL);
++                                             g_vita_core_layout ? 0x40000 : 0x20000 /* v024: core 2 (Wind Waker layout) or 1 */, NULL);
++            g_vita_gx_thread = t;
+             gx_worker_state = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0;
+-            vita_log("v021 geometry worker on core 1: %s (%08x)\n", gx_worker_state ? "running" : "unavailable", (unsigned)t);
++            vita_log("v021 geometry worker: %s (%08x)\n", gx_worker_state ? "running" : "unavailable", (unsigned)t);
+         }
+         if (gx_worker_state) {
+             unsigned w = atomic_load_explicit(&gxq_w, memory_order_relaxed);
+diff --git a/runtime/io.c b/runtime/io.c
+index 451c0e9..b966fe0 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -264,7 +264,12 @@ static void vita_profile_new_frame(void) {
+           extern int g_vita_worker_spin;
+           vita_log("v023 workers (awake %d), since the last report: 2D core 2 busy %u ms, slept %u times; geometry core 1 busy %u ms, slept %u times\n",
+                    g_vita_worker_spin, g_vita_2d_busy_us / 1000, g_vita_2d_sleeps, g_vita_gx_busy_us / 1000, g_vita_gx_sleeps);
+-          g_vita_2d_busy_us = g_vita_2d_sleeps = g_vita_gx_busy_us = g_vita_gx_sleeps = 0; }
++          g_vita_2d_busy_us = g_vita_2d_sleeps = g_vita_gx_busy_us = g_vita_gx_sleeps = 0;
++          extern volatile unsigned g_vita_snd_busy_us, g_vita_snd_waits; extern int g_vita_sound_async, g_vita_core_layout;
++          vita_log("v024 layout %s, sound core 3 %d: sound worker busy %u ms, game waited for it %u times (since the last report)\n",
++                   g_vita_core_layout ? "WindWaker (2D core 1, geometry core 2)" : "v023 (2D core 2, geometry core 1)",
++                   g_vita_sound_async, g_vita_snd_busy_us / 1000, g_vita_snd_waits);
++          g_vita_snd_busy_us = g_vita_snd_waits = 0; }
+     }
+     sample_frame = g_frame % 300 == 60;
+     if (sample_frame) {
+diff --git a/runtime/io7.c b/runtime/io7.c
+index faff643..ff22b09 100644
+--- a/runtime/io7.c
++++ b/runtime/io7.c
+@@ -528,10 +528,11 @@ void io7_write(uint32_t a, uint32_t v, int size) {
+     }
+     uint32_t old_cnt = IO7_32(base);
+     memcpy(&g_io7[off], &v, size);
+-    if (base >= 0x400 && base < 0x500 && (base & 0xF) == 0) sound_cnt_written((base - 0x400) / 16, old_cnt);
+-    if (base == 0x508) {                                          /* SOUNDCAP0/1CNT */
+-        void sound_capture_written(int i, uint8_t v);
+-        for (int i = 0; i < 2; i++) if (off <= 0x508u + i && off + (uint32_t)size > 0x508u + i) sound_capture_written(i, g_io7[0x508 + i]);
++    (void)old_cnt;
++    if (off >= 0x400 && off < 0x520) {                            /* the sound hardware's registers (v024: in order, maybe on core 3) */
++        void sound_io_written(uint32_t off, uint32_t size);
++        uint32_t n = off + (uint32_t)size > 0x520 ? 0x520 - off : (uint32_t)size;
++        sound_io_written(off, n);
+     }
+     switch (base) {
+     case 0x0B8: case 0x0C4: case 0x0D0: case 0x0DC: if ((off & 3) + size > 2) dma_write_ctl(k, (base - 0xB8) / 12); break;
+diff --git a/runtime/sound.c b/runtime/sound.c
+index 356dcb0..ac3b223 100644
+--- a/runtime/sound.c
++++ b/runtime/sound.c
+@@ -15,8 +15,12 @@
+ 
+ typedef int32_t s32; typedef uint32_t u32; typedef int16_t s16; typedef uint16_t u16; typedef uint8_t u8; typedef int8_t s8;
+ 
+-#define IO7_32_(o) (*(uint32_t*)&g_io7[o])
+-#define IO7_16_(o) (*(uint16_t*)&g_io7[o])
++/* v024: the sound hardware reads its own copy of the ARM7 sound registers (0x400-0x51F),
++ * brought up to date in order with the time it is advanced by (sound_io_written), so
++ * the mixing can run on another core (SOUND ON CORE 3) without seeing later writes. */
++static uint8_t s_sio[0x120];
++#define IO7_32_(o) (*(uint32_t*)&s_sio[(o) - 0x400])
++#define IO7_16_(o) (*(uint16_t*)&s_sio[(o) - 0x400])
+ 
+ static const s8 adpcm_index_tab[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+ static const u16 adpcm_tab[89] = {
+@@ -237,7 +241,7 @@ static void cap_run(int i, u32 cycles, s32 sample) {
+         else { cap_write(i, (u32)(u16)(s16)sample, 2); c->pos += 2; }
+         if ((u32)c->pos >= len) {
+             if (c->flevel >= 4) cap_flush(i);
+-            if (c->cnt & 0x04) { c->cnt &= 0x7F; g_io7[0x508 + i] = c->cnt; return; }   /* one-shot: stop */
++            if (c->cnt & 0x04) { c->cnt &= 0x7F; g_io7[0x508 + i] = s_sio[0x108 + i] = c->cnt; return; }   /* one-shot: stop */
+             c->pos = 0;
+         }
+     }
+@@ -252,7 +256,7 @@ void sound_capture_written(int i, u8 v) {
+     v &= 0x8F;
+     if (!(v & 0x80)) v &= (u8)~0x01;
+     c->cnt = v;
+-    g_io7[0x508 + i] = v;
++    g_io7[0x508 + i] = s_sio[0x108 + i] = v;
+ }
+ 
+ /* ---------------------------------------------------------------- mixer */
+@@ -312,7 +316,7 @@ static void mix_one(void) {
+ }
+ 
+ /* Advance the sound hardware by `cycles` (33.51 MHz bus cycles). */
+-void sound_advance(uint32_t cycles) {
++static void sound_advance_now(uint32_t cycles) {
+     while (cycles) {
+         uint32_t step = 1024 - g_mix_cycles;
+         if (step > cycles) step = cycles;
+@@ -326,13 +330,122 @@ void sound_advance(uint32_t cycles) {
+ void sound_cnt_written(int n, uint32_t old) {
+     (void)old;
+     Chan* c = &g_ch[n];
++    if (n < 0) return;
+     u32 v = IO7_32_(0x400 + n * 16);
+     u32 oldcnt = c->cnt;
+     c->cnt = v & 0xFF7F837F;
+     if ((v & (1u << 31)) && !(oldcnt & (1u << 31))) c->keyon = 1;
+ }
+ 
+-int sound_chan_busy(int n) { return (g_ch[n].cnt >> 31) & 1; }
++/* An ARM7 write of size bytes at off (0x400-0x51F, already in g_io7), applied in order. */
++static void sound_io_now(uint32_t off, uint32_t size) {
++    uint32_t base = off & ~3u;
++    memcpy(&s_sio[off - 0x400], &g_io7[off], size);
++    if (base >= 0x400 && base < 0x500 && (base & 0xF) == 0) sound_cnt_written((int)(base - 0x400) / 16, 0);
++    if (base == 0x508)
++        for (int i = 0; i < 2; i++) if (off <= 0x508u + i && off + size > 0x508u + i) sound_capture_written(i, g_io7[0x508 + i]);
++}
++
++#ifdef __vita__
++#include <psp2/kernel/threadmgr.h>
++#include <stdatomic.h>
++void vita_log(const char* fmt, ...);
++int g_vita_sound_async = 1;
++volatile unsigned g_vita_snd_busy_us, g_vita_snd_waits;
++extern int g_vita_worker_spin;
++enum { SQ_N = 1u << 15 };
++typedef struct { uint16_t type, size; uint32_t a, v; } SndOp;           /* type 0 advance a cycles, 1 write */
++static SndOp sq[SQ_N];
++static atomic_uint sq_w, sq_r;
++static int snd_worker_state = -1;
++SceUID g_vita_snd_thread = -1;
++
++static void sound_op(const SndOp* o) {
++    if (o->type == 0) { sound_advance_now(o->a); return; }
++    uint32_t base = o->a & ~3u;
++    memcpy(&s_sio[o->a - 0x400], &o->v, o->size);
++    if (base >= 0x400 && base < 0x500 && (base & 0xF) == 0) {
++        /* sound_cnt_written reads the whole control word from the copy */
++        sound_cnt_written((int)(base - 0x400) / 16, 0);
++    }
++}
++
++static int snd_worker(SceSize size, void* arg) {
++    (void)size; (void)arg;
++    unsigned r = 0, idle = 0;
++    uint64_t idle_since = 0, busy_from = 0;
++    for (;;) {
++        unsigned w = atomic_load_explicit(&sq_w, memory_order_acquire);
++        if (r == w) {
++            if (busy_from) { g_vita_snd_busy_us += (unsigned)(sceKernelGetSystemTimeWide() - busy_from); busy_from = 0; }
++            ++idle;
++            if (!g_vita_worker_spin) { if (idle > 4000) sceKernelDelayThread(100); continue; }
++            if ((idle & 1023) == 0) {
++                uint64_t now = sceKernelGetSystemTimeWide();
++                if (!idle_since) idle_since = now;
++                else if (now - idle_since > 2000) sceKernelDelayThread(100);
++            }
++            continue;
++        }
++        idle = 0; idle_since = 0;
++        if (!busy_from) busy_from = sceKernelGetSystemTimeWide();
++        while (r != w) { sound_op(&sq[r % SQ_N]); atomic_store_explicit(&sq_r, ++r, memory_order_release); }
++    }
++    return 0;
++}
++
++static void snd_sync(void) {
++    unsigned w = atomic_load_explicit(&sq_w, memory_order_relaxed);
++    if (atomic_load_explicit(&sq_r, memory_order_acquire) == w) return;
++    ++g_vita_snd_waits;
++    while (atomic_load_explicit(&sq_r, memory_order_acquire) != w) {}
++}
++
++/* The queue is used while no capture unit runs (they write to memory and to g_io7). */
++static int snd_async(void) {
++    if (!g_vita_sound_async || ((g_io7[0x508] | g_io7[0x509]) & 0x80)) return 0;
++    if (snd_worker_state < 0) {
++        g_vita_snd_thread = sceKernelCreateThread("dq9_sound", snd_worker, 0x10000100 + 20, 64 * 1024, 0,
++                                                  0x80000 /* CPU_MASK_USER_3 */, NULL);
++        snd_worker_state = g_vita_snd_thread >= 0 && sceKernelStartThread(g_vita_snd_thread, 0, NULL) >= 0;
++        vita_log("v024 sound worker on core 3: %s (%08x)\n", snd_worker_state ? "running" : "unavailable", (unsigned)g_vita_snd_thread);
++    }
++    return snd_worker_state == 1;
++}
++
++static void snd_push(uint16_t type, uint16_t size, uint32_t a, uint32_t v) {
++    unsigned w = atomic_load_explicit(&sq_w, memory_order_relaxed);
++    while (w - atomic_load_explicit(&sq_r, memory_order_acquire) >= SQ_N) {}
++    SndOp* o = &sq[w % SQ_N];
++    o->type = type; o->size = size; o->a = a; o->v = v;
++    atomic_store_explicit(&sq_w, w + 1, memory_order_release);
++}
++#else
++static inline void snd_sync(void) {}
++static inline int snd_async(void) { return 0; }
++static inline void snd_push(uint16_t t, uint16_t s, uint32_t a, uint32_t v) { (void)t; (void)s; (void)a; (void)v; }
++#endif
++
++/* Advance the sound hardware by `cycles` (33.51 MHz bus cycles). */
++void sound_advance(uint32_t cycles) {
++    if (snd_async()) { snd_push(0, 0, cycles, 0); return; }
++    snd_sync();
++    sound_advance_now(cycles);
++}
++
++void sound_io_written(uint32_t off, uint32_t size) {
++    uint32_t base = off & ~3u;
++    if (base != 0x508 && snd_async()) {
++        uint32_t v = 0;
++        memcpy(&v, &g_io7[off], size);
++        snd_push(1, (uint16_t)size, off, v);
++        return;
++    }
++    snd_sync();
++    sound_io_now(off, size);
++}
++
++int sound_chan_busy(int n) { snd_sync(); return (g_ch[n].cnt >> 31) & 1; }
+ 
+ /* Frontend side: take up to n stereo frames; returns how many were available. */
+ uint32_t sound_read(int16_t* dst, uint32_t n) {
+@@ -346,4 +459,4 @@ uint32_t sound_read(int16_t* dst, uint32_t n) {
+     return n;
+ }
+ uint32_t sound_buffered(void) { return g_out_w - g_out_r; }
+-void sound_discard(void) { g_out_r = g_out_w; }
++void sound_discard(void) { snd_sync(); g_out_r = g_out_w; }
+diff --git a/vita/build.mk b/vita/build.mk
+index 555c1ad..8d59095 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v023$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v024$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -29,7 +29,7 @@ LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.23 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.24 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 14b5d12..ab366d8 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -48,7 +48,15 @@ extern int g_vita_fast_coro, g_vita_fiber_pool_ok;
+ void vita_fiber_pool_init(void);
+ extern int g_vita_line_marks, g_vita_2d_worker, g_vita_frame_drawn;
+ extern unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+-extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin;
++extern int g_vita_fast_mem, g_vita_game_prof, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async;
++/* v024 CORE LAYOUT: 1 = like Wind Waker (0 game, 1 graphics: the 2D, 2 geometry, 3 sound),
++ * 0 = v023 (1 geometry, 2 the 2D, 3 audio output only). Applied at once to running threads. */
++int g_vita_core_layout = 1;
++extern SceUID g_vita_2d_thread, g_vita_gx_thread;
++static void apply_core_layout(void) {
++    if (g_vita_2d_thread >= 0) sceKernelChangeThreadCpuAffinityMask(g_vita_2d_thread, g_vita_core_layout ? 0x20000 : 0x40000);
++    if (g_vita_gx_thread >= 0) sceKernelChangeThreadCpuAffinityMask(g_vita_gx_thread, g_vita_core_layout ? 0x40000 : 0x20000);
++}
+ void vita_prof_frame(int report);
+ /* v016 FRAME SKIP (like DQ4's picture rate): every DS frame is run, but only some are
+  * drawn (2D lines and presentation), so the game and its sound keep closer to full
+@@ -129,7 +137,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.23, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.24, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -165,8 +173,8 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1;
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin);
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 2, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1;
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores);
+     if (fields < 12 || version < 17) marks = 2;   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -174,6 +182,8 @@ static void load_settings(void) {
+     g_vita_fast_dma = fdma != 0;
+     g_vita_gx_async = gxa != 0;
+     g_vita_worker_spin = spin != 0;
++    g_vita_sound_async = snd != 0;
++    g_vita_core_layout = cores != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -194,7 +204,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 23 %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 24 %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout);
+     fclose(file);
+ }
+ 
+@@ -211,7 +221,7 @@ void frontend_init(int argc, char** argv) {
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+-    vita_log("v023 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d fast_dma=%d gx_core1=%d awake=%d\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin);
++    vita_log("v024 settings: fast_switch=%d active=%d line_marks=%d 2d_core2=%d frame_skip=%s fast_mem=%d fast_mix=%d tex_ring=%d fast_dma=%d gx_core1=%d awake=%d sound_core3=%d layout=%s\n", fast_switch, g_vita_fast_coro, g_vita_line_marks, g_vita_2d_worker, skip_names[skip_mode], g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout ? "WindWaker" : "v023");
+     SceCtrlData pad = {0};
+     sceCtrlPeekBufferPositive(0, &pad, 1);
+     if (pad.buttons & SCE_CTRL_LTRIGGER) {
+@@ -368,7 +378,7 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en núcleo 1", "Núcleos siempre despiertos", "Perfil del juego (log)", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Resolución", "Suavizar texturas 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en núcleo 1", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Reparto de núcleos", "Perfil del juego (log)", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, resolutions[resolution],
+@@ -383,25 +393,27 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+         g_vita_fast_dma ? "Sí" : "No",
+         g_vita_gx_async ? "Sí" : "No",
+         g_vita_worker_spin ? "Sí" : "No",
++        g_vita_sound_async ? "Sí" : "No",
++        g_vita_core_layout ? "Wind Waker" : "v023",
+         g_vita_game_prof ? "Sí" : "No",
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+-    for (unsigned y = 52 + selected * 27; y < 77 + selected * 27; ++y)
++    for (unsigned y = 50 + selected * 24; y < 72 + selected * 24; ++y)
+         for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
+               cheats ? "Trucos de combate" : "Opciones de DQIX");
+     for (unsigned i = 0; i < rows; ++i) {
+-        int y = 55 + (int)i * 27;
+-        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 22, 0xffffff, cheats ? cheat_names[i] : options[i]);
+-        text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 22, 0xffffff, cheats ? cheat_values[i] : values[i]);
++        int y = 52 + (int)i * 24;
++        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 20, 0xffffff, cheats ? cheat_names[i] : options[i]);
++        text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 20, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 36, 22, 0xffffff, "Cruceta: ajustar     X: volver");
+ }
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 16 : 15;
++    unsigned rows = cheats ? 2 : gpu_ready ? 18 : 17;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -448,6 +460,11 @@ static void settings_menu(unsigned pad, unsigned chord) {
+             } else if (selected == 13) {
+                 g_vita_worker_spin = !g_vita_worker_spin;
+             } else if (selected == 14) {
++                g_vita_sound_async = !g_vita_sound_async;
++            } else if (selected == 15) {
++                g_vita_core_layout = !g_vita_core_layout;
++                apply_core_layout();
++            } else if (selected == 16) {
+                 g_vita_game_prof = !g_vita_game_prof;
+             } else {
+                 gpu_3d = !gpu_3d;

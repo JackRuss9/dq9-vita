@@ -262,6 +262,37 @@ Cambios:
 - **Descartado:** repartir el 2D de las dos pantallas en dos núcleos. Con el texto HD activo (siempre
   en juego), el renderizador escribe tablas compartidas desde el dibujo.
 
+### v024 — reparto de núcleos como Wind Waker y sonido en el núcleo 3
+
+Resultados de la v023:
+- **2D del núcleo 2:** tarda unos 37 ms por imagen dibujada (unos 3.7 s de trabajo en 300
+  fotogramas, de los que se dibujan ~100). En el hilo principal costaba 15 ms. Despertar antes no
+  cambia nada (Sí y No dan lo mismo).
+- **Geometría del núcleo 1:** 8-9 ms por fotograma.
+- **"Presentación" del log (9-12 ms):** el fotograma de muestra incluye escribir el log en la tarjeta.
+  La presentación real es de 1-2.5 ms (`GPU timing`). Llevarla a otro hilo no compensa el riesgo,
+  porque vitaGL no admite dos hilos.
+
+Cambios:
+- **REPARTO DE NÚCLEOS** (opción, "Wind Waker" por defecto; se aplica al momento con
+  `sceKernelChangeThreadCpuAffinityMask`):
+
+  | Núcleo | Wind Waker | v023 |
+  |---|---|---|
+  | 0 | Juego | Juego |
+  | 1 | Gráficos (dibujo 2D) | Geometría |
+  | 2 | Geometría | Dibujo 2D |
+  | 3 | Sonido | Solo salida de audio |
+
+- **SONIDO EN NÚCLEO 3** (opción, Sí por defecto):
+  - El mezclador lee su propia copia de los registros de sonido del ARM7 (0x400-0x51F).
+  - El hilo del juego encola en orden los avances de tiempo y las escrituras a esos registros, y un
+    hilo en el núcleo 3 (con menos prioridad que la salida de audio) los ejecuta.
+  - Solo se espera al leer el bit "canal ocupado" y al descartar el audio.
+  - Mientras una unidad de captura está activa (escribe en memoria), el sonido vuelve al hilo del
+    juego.
+- **Log:** `v024 layout`, con el tiempo de trabajo del núcleo de sonido y las esperas.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
