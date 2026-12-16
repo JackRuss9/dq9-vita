@@ -1,0 +1,216 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 122942f..b9232a3 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1010,10 +1010,25 @@ static inline void vita_gx_sync_r(int why) { (void)why; }
+ static inline int gx_queue_busy(void) { return 0; }
+ #endif
+ 
++#ifdef __vita__
++/* v032 INSTANT BOX TEST: a BOXTEST written to its port (Model3D::TestVisible, for every
++ * model, every frame) answered "inside" at once: the real test needs every command queued
++ * before it run first, so each one made the game wait for the geometry core to empty its
++ * queue. Models off screen are drawn too (the GPU clips them away). */
++int g_vita_box_hle = 1;
++unsigned g_vita_box_hle_n;
++static int box_params, box_answered;
++#endif
+ void gx_write(u32 off, u32 v) {
+     static int inited;
+     if (!inited) { inited = 1; gpu3d_init(); }
+ #ifdef __vita__
++    if (off == 0x5C0 && g_vita_box_hle && g_vita_gx_async && gx_worker_state == 1) {
++        if (++box_params >= 3) { box_params = 0; box_answered = 1; ++g_vita_box_hle_n; }
++        return;
++    }
++    box_params = 0;
++    if (off >= 0x400 && off < 0x600) box_answered = 0;
+     if (g_vita_gx_async && off >= 0x400 && off < 0x600) {
+         if (gx_worker_state < 0) {
+             extern int g_vita_core_layout;
+@@ -1052,6 +1067,11 @@ u32 gx_read(u32 off) {
+     /* v022: GXSTAT while the queue still has commands: the engine is busy, as a DS's would
+      * be (bit 0 test busy, bit 27 geometry busy, FIFO not empty), without waiting; the
+      * game polls again. Its IRQ handler only wants bits 30-31, which are the game's. */
++    if (off == 0x600 && box_answered) {
++        u32 v = gx_irqmode | 2u;                                   /* test done: inside */
++        v |= gx_queue_busy() ? 1u << 27 | 1u << 25 : 1u << 25 | 1u << 26;
++        return v;
++    }
+     if (off == 0x600 && g_vita_gx_async && gx_queue_busy()) {
+         ++g_vita_gx_busy_reads;
+         return (gxstat & 0x00008002u) | gx_irqmode | 1u | 1u << 27 | 1u << 25;
+@@ -2270,3 +2290,32 @@ void gpu3d_init(void) {
+     clip_dirty = 1;
+     cur_bank = 0; cur_vram = vram_bank_v; cur_pram = pram;
+ }
++
++/* v032 (wrap.txt): MI_CpuSend32(src r0, dst r1, bytes r2). To the geometry FIFO, the words
++ * go to the queue straight from memory (the game's loop paid a slow I/O write per word). */
++#ifdef __vita__
++int g_vita_gx_send = 1;
++unsigned g_vita_gx_send_words;
++uint8_t* mem9_ptr(uint32_t a, int write);
++#endif
++void wrap_gx_send_orig(Cpu* c);
++void wrap_gx_send(Cpu* c) {
++#ifdef __vita__
++    uint32_t src = c->r[0], dst = c->r[1], bytes = c->r[2];
++    if (g_vita_gx_send && (dst & ~0x3Fu) == 0x04000400u && !(src & 3) && !(bytes & 3) && bytes) {
++        uint32_t end = src + bytes, last = 0;
++        while (src < end) {
++            const uint8_t* p = mem9_ptr(src, 0);
++            if (!p) break;
++            uint32_t n = 0x400 - (src & 0x3FF);
++            if (n > end - src) n = end - src;
++            for (uint32_t i = 0; i < n; i += 4) { memcpy(&last, p + i, 4); gx_write(0x400, last); }
++            src += n;
++            g_vita_gx_send_words += n / 4;
++        }
++        if (src >= end) { c->r[0] = end; c->r[2] = last; c->r[12] = end; return; }
++        c->r[2] = end - src; c->r[0] = src;                         /* the rest the game's way */
++    }
++#endif
++    wrap_gx_send_orig(c);
++}
+diff --git a/vita/build.mk b/vita/build.mk
+index b21b3ee..8853d1d 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v031$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v032$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 43b2096..4bab6ad 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -51,7 +51,8 @@ static int wide169 = 1;
+ /* v030 */
+ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+-extern int g_vita_fast_bg, g_vita_audio_pull;
++extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
++extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+ void vita_fastmem_update(void);
+@@ -154,7 +155,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.31, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.32, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -190,9 +191,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -209,6 +210,8 @@ static void load_settings(void) {
+     snd_realtime = realtime != 0;
+     g_vita_fast_bg = fastbg != 0;
+     g_vita_audio_pull = pull != 0;
++    g_vita_box_hle = boxhle != 0;
++    g_vita_gx_send = gxsend != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -229,7 +232,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 31 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 32 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send);
+     fclose(file);
+ }
+ 
+@@ -412,7 +415,7 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ }
+ 
+ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+-    static const char* const options[] = { "Pantallas", "Panorámica 16:9 (modos Solo)", "Resolución", "Suavizar texturas 3D", "Rellenar borde del 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en otro núcleo", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Canal ocupado sin esperas", "Reparto de núcleos", "Perfil del juego (log)", "Dibujar solo la pantalla visible", "Sonido a velocidad real", "Fondos y sprites 2D rápidos", "Salida de audio en núcleo 3", "Renderizador 3D" };
++    static const char* const options[] = { "Pantallas", "Panorámica 16:9 (modos Solo)", "Resolución", "Suavizar texturas 3D", "Rellenar borde del 3D", "Mostrar FPS", "Cambio rápido de hilos", "Cambios en capas 2D", "Dibujo 2D en núcleo 2", "Imágenes dibujadas", "Memoria rápida", "Mezcla de sonido rápida", "Texturas en anillo", "DMA rápido", "Geometría 3D en otro núcleo", "Núcleos siempre despiertos", "Sonido en núcleo 3", "Canal ocupado sin esperas", "Reparto de núcleos", "Perfil del juego (log)", "Dibujar solo la pantalla visible", "Sonido a velocidad real", "Fondos y sprites 2D rápidos", "Salida de audio en núcleo 3", "Test de visibilidad 3D instantáneo", "Listas 3D enviadas de golpe", "Renderizador 3D" };
+     static const char* const cheat_names[] = { "Experiencia", "Dinero" };
+     char xp[12], money[12];
+     const char* values[] = {layouts[layout].name, wide169 ? "Sí" : "No", resolutions[resolution],
+@@ -435,24 +438,26 @@ static void draw_menu(int cheats, unsigned selected, unsigned rows) {
+         snd_realtime ? "Sí" : "No",
+         g_vita_fast_bg ? "Sí" : "No",
+         g_vita_audio_pull ? "Sí" : "No",
++        g_vita_box_hle ? "Sí" : "No",
++        g_vita_gx_send ? "Sí" : "No",
+         gpu_3d ? "GPU (beta)" : "Software"};
+     const char* cheat_values[] = {multiplier(experience, xp, sizeof xp), multiplier(gold, money, sizeof money)};
+     for (unsigned i = 0; i < MENU_W * MENU_H; ++i) menu_pixels[i] = 0x141a24;
+-    for (unsigned y = 47 + selected * 18; y < 65 + selected * 18; ++y)
++    for (unsigned y = 47 + selected * 17; y < 64 + selected * 17; ++y)
+         for (int x = 16; x < MENU_W - 16; ++x) menu_pixels[y * MENU_W + x] = 0x374156;
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, 11, 35, 0xffffff,
+               cheats ? "Trucos de combate" : "Opciones de DQIX");
+     for (unsigned i = 0; i < rows; ++i) {
+-        int y = 48 + (int)i * 18;
+-        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 18, 0xffffff, cheats ? cheat_names[i] : options[i]);
+-        text_draw(menu_pixels, MENU_W, MENU_H, 345, y, 18, 0xffffff, cheats ? cheat_values[i] : values[i]);
++        int y = 48 + (int)i * 17;
++        text_draw(menu_pixels, MENU_W, MENU_H, 30, y, 17, 0xffffff, cheats ? cheat_names[i] : options[i]);
++        text_draw(menu_pixels, MENU_W, MENU_H, 380, y, 17, 0xffffff, cheats ? cheat_values[i] : values[i]);
+     }
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 30, 20, 0xffffff, "Cruceta: ajustar     X: volver");
+ }
+ 
+ static void settings_menu(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+-    unsigned rows = cheats ? 2 : gpu_ready ? 25 : 24;
++    unsigned rows = cheats ? 2 : gpu_ready ? 27 : 26;
+     vita_audio_mute(1);
+     unsigned selected = 0;
+     unsigned prior = pad;
+@@ -519,6 +524,10 @@ static void settings_menu(unsigned pad, unsigned chord) {
+                 g_vita_fast_bg = !g_vita_fast_bg;
+             } else if (selected == 23) {
+                 g_vita_audio_pull = !g_vita_audio_pull;
++            } else if (selected == 24) {
++                g_vita_box_hle = !g_vita_box_hle;
++            } else if (selected == 25) {
++                g_vita_gx_send = !g_vita_gx_send;
+             } else {
+                 gpu_3d = !gpu_3d;
+             }
+@@ -608,6 +617,9 @@ void frontend_frame(void) {
+             g_vita_bg_fast_rows = g_vita_bg_empty_rows = 0;
+             vita_log("v031 audio output pulls %d: game thread spent %u us converting audio (since the last report)\n", g_vita_audio_pull, g_vita_audio_push_us);
+             g_vita_audio_push_us = 0;
++            vita_log("v032 instant box test %d: %u answered; 3D lists sent at once %d: %u words (since the last report)\n",
++                     g_vita_box_hle, g_vita_box_hle_n, g_vita_gx_send, g_vita_gx_send_words);
++            g_vita_box_hle_n = g_vita_gx_send_words = 0;
+         }
+     }
+     if (show_fps) {
+diff --git a/wrap.txt b/wrap.txt
+index 3393fc4..6ebccac 100644
+--- a/wrap.txt
++++ b/wrap.txt
+@@ -62,3 +62,8 @@ ov024 021e6a90 damage
+ ov000 02165490 battle_setup
+ # func_ov024_021da670: self-targeted actions, the monsters' Flee among them.
+ ov024 021da670 self_action
++
++# v032 (Vita): func_020ca430(src, dst, bytes) copies words to one fixed address
++# (MI_CpuSend32); the game sends its 3D display lists to the geometry FIFO with it.
++# vita: the words go to the geometry queue in one run (runtime/gpu3d.c).
++main 020ca430 gx_send

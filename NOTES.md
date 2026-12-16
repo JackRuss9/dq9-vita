@@ -467,6 +467,39 @@ Cambios:
 - **Ajustes:** versión 31, 27 campos.
 - **Menú:** 25 filas, con 18 px entre filas y letra de 18.
 
+### v032 — Test de visibilidad instantáneo y listas 3D de golpe
+
+Resultados de la v029-v031, según el usuario y su log:
+- **v029:** la línea lila ya no sale y el cambio de modo ya no cuelga.
+- **v030:** el sonido ya no se entrecorta, o mucho menos.
+- **v031, velocidad:** "Lado a lado" va a 34-38 fps en el campo (antes ~28-30) y a unos 57 en el
+  título. "Solo inferior" 16:9 sigue en ~29.
+
+Perfil de la v031 en "Solo inferior" 16:9:
+- **Reparto del tiempo:** código ARM9 39-57 %, líneas 2D/temporizadores 25-30 %.
+- **Lo más caro, con 10-13 %:** `func_020c56c0`, llamada desde `Model3D::TestVisible+0x90`. Es la
+  espera del BOXTEST: escribe la caja en 0x5C0 y sondea GXSTAT hasta que el test acaba. Con la
+  geometría en otro núcleo, el resultado necesita que el trabajador vacíe toda la cola anterior,
+  así que el juego espera por cada modelo en cada fotograma.
+- **`func_020ca440` (4-7 %):** es MI_CpuSend32, que copia palabra a palabra a 0x04000400 (las listas
+  3D al GXFIFO). Cada palabra era una escritura de E/S lenta.
+- **También aparecen:** ConfigureDMATransferAtomic+0x18 (~5 %) y SubmitCommandToGeometryFifo+0xd8
+  (~5 %).
+
+Cambios:
+- **TEST DE VISIBILIDAD 3D INSTANTÁNEO** (opción, Sí por defecto):
+  - Los tres parámetros de BOXTEST escritos en su puerto no se encolan.
+  - Las lecturas de GXSTAT responden "test hecho, dentro" (bit 1) hasta el siguiente comando, sin
+    esperar a la cola.
+  - Se dibujan también los modelos fuera de pantalla; la GPU los recorta.
+- **LISTAS 3D ENVIADAS DE GOLPE** (opción, Sí por defecto):
+  - Nuevo `wrap.txt`: `main 020ca430 gx_send` (USA; en la europea es 020ca440).
+  - `wrap_gx_send`: si el destino es el GXFIFO, las palabras pasan de la memoria a la cola de
+    geometría en tramos de 1 KB.
+- **Log:** `v032 instant box test ...` con los tests respondidos y las palabras enviadas.
+- **Ajustes:** versión 32, 29 campos.
+- **Menú:** 27 filas, con 17 px entre filas y letra de 17.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
