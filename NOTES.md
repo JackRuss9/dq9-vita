@@ -500,6 +500,25 @@ Cambios:
 - **Ajustes:** versión 32, 29 campos.
 - **Menú:** 27 filas, con 17 px entre filas y letra de 17.
 
+### v033 — Matemáticas nativas (la técnica de kh1-vita)
+
+kh1-vita sustituye funciones calientes del juego por versiones a mano: cada una con su interruptor
+y comprobada en PC contra la original. Aquí se prueba con las matemáticas de coma fija del NitroSDK,
+que salían en el perfil de la v031 (`fix32_Divide+0x8`, `Vector3fix_Normalize`,
+`fix32_QueueComputeQuotient`).
+- **Por qué son lentas:** usan el divisor y la raíz cuadrada de la DS por registros. Cada una son de 4
+  a 10 accesos de E/S lentos, y `math_div`/`math_sqrt` se recalculaban en cada escritura.
+- **Qué se sustituye:** `wrap.txt` (direcciones USA; la europea +0x10): `fx_div` 020c2bf4, `fx_sqrt`
+  020c2c04, `vec_len` 020c2eb8, `vec_norm` 020c2f18 y `vec_dist` 020c3030.
+- **Implementación** en `runtime/io.c`: misma aritmética (pasan por `math_div`/`math_sqrt` una vez) y
+  los registros quedan como los dejaría el código del juego.
+- **Opción MATEMÁTICAS NATIVAS** (Sí por defecto).
+- **Log:** `v033 native math` con las llamadas de cada función.
+- **Prueba:** `tests/native_math_test.sh`, en PC, compila las funciones originales recompiladas junto a
+  las nativas y compara r0, la memoria y los registros del divisor/raíz con 2 millones de entradas
+  aleatorias por función (incluidos 0, ±1, extremos y destino igual a origen).
+  Resultado: 0 diferencias de 10 000 000.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
