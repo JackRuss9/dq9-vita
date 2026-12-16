@@ -955,6 +955,25 @@ con una sola lectura por píxel (filtro lineal). Log "v047 16:9 composition at t
 imágenes compuestas así y su tamaño, y en el cuadro de muestra la GPU pendiente antes
 (`glFinish` previo) y la composición sola.
 
+## v048: composición en dos pasadas, dos destinos 3D, caché de estado 3D
+
+Log de v047: con "3D size, max 384 lines" se muestran 110-118 de cada 150 imágenes (antes
+70-77), pero el compositor tarda 44-47 ms de GPU a 677x384 (el `glFinish` tras un FBO sí
+espera; en "Full display" marca 2 us porque la escena de pantalla aún no se ha cerrado: falso).
+El hilo de render tarda ~30 ms "enviando" cada 3D, la mayor parte esperando a la GPU.
+
+- **Two-pass composition** (On): pasada 1 a resolución DS (256+lados x 192), sólo cuando cambia
+  el 2D o sus registros de línea, a dos texturas: N (color sin píxel 3D, + si el alfa del 3D
+  mezcla con lo de debajo) y K/M (color con un 3D opaco P = K + M*P, evaluado con P negro y
+  blanco). Pasada 2 sobre la pantalla: 5 lecturas (N, K/M, scroll de la línea, 3D).
+  Aproximación: la mezcla del 3D translúcido se hace como lerp(N, K+M*P, alfa).
+- **Two 3D targets** (On): el 3D se dibuja alternando dos texturas (comparten depth), para no
+  esperar a que la composición termine de leer la anterior.
+- **3D state cache** (On): no repetir glTexParameteri/uniform/depth/stencil iguales entre lotes;
+  cuenta lotes, tiempo en glDrawArrays, texturas hasheadas/decodificadas.
+- Logs: "v048 two-pass composition", "v048 3D state cache", "v048 two-pass composition
+  shaders" (al arrancar), "GPU target ... second target".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
