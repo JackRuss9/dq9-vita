@@ -592,6 +592,32 @@ Cambios:
 - **Log:** `v035 3D render thread ...` y `v035 flat scenes ... corner buttons ...`.
 - **Ajustes:** versión 35, 34 campos.
 
+### v036 — swap en el núcleo 1 y fondos planos texturizados en 4:3
+
+Resultados del log de la v035:
+- **Hilo de dibujo 3D:** funciona y el juego no espera nunca (0 esperas). "Profile frame: 3D" baja de
+  ~6,2 ms (Off) a ~1,8 ms (On). Sin embargo, los fps del campo siguen en ~29 con On y con Off.
+- **Pantallas planas en 4:3:** casi nunca saltan (10 fotogramas en total), y la pantalla de elegir
+  partida sigue estirada. Las piezas de esa pantalla no tienen todas la misma w. Además, el fondo
+  que se ve "estirado" lo estira a propósito la regla 2 de la lista ancha: un cuadro plano a pantalla
+  completa a una sola profundidad se ensancha, pensado para destellos y fundidos de color.
+- **`vglSwapBuffers`:** tarda 9-35 ms en el hilo del juego (espera al VSync) en cada fotograma
+  dibujado. Con Auto en nivel 2 (~10 dibujados por segundo), eso son ~200 ms por segundo.
+- **Ojo:** "presentation" del frontend incluye el propio registro del log en el fotograma de muestra,
+  así que está inflado.
+
+Cambios:
+- **SCREEN SWAP ON CORE 1** (opción, On por defecto):
+  - La presentación entrega el swap al hilo `dq9_r3d`, que lo hace y luego suelta el candado de GL.
+  - `gl_lock` pasa a ser un semáforo, porque lo suelta otro hilo.
+  - El hilo se crea si está activa cualquiera de las dos opciones.
+- **Escenas planas (v036):** se dibuja en 4:3 si:
+  - ningún polígono está en perspectiva (su w varía más de 1/64 entre esquinas), o
+  - la regla 2 estiró un fondo **texturizado**.
+  Un fondo lejano texturizado (regla 1, el cielo) se sigue ensanchando. El log desglosa el motivo.
+- **Log:** `v036 flat scenes ...` y `v036 screen swap on core 1 ...`.
+- **Ajustes:** versión 36, 35 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
