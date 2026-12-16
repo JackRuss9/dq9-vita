@@ -519,6 +519,46 @@ que salían en el perfil de la v031 (`fix32_Divide+0x8`, `Vector3fix_Normalize`,
   aleatorias por función (incluidos 0, ±1, extremos y destino igual a origen).
   Resultado: 0 diferencias de 10 000 000.
 
+### v034 — Matrices en sombra y menú nuevo
+
+Resultados de la v033, del log del usuario ("Solo inferior" 16:9, campo):
+- **Matemáticas nativas:** ninguna ganancia medible: 28.9 fps con la opción en Sí y 28.5-31.9 con
+  No. El log cuenta unas 40 divisiones y 20 normalizaciones por fotograma, muy poco.
+  **Conclusión para SwitchWaker:** sustituir funciones solo compensa si la función pesa de verdad en
+  el perfil (como CrrPos, con su 14 %), no por pasar por registros lentos.
+- **Test de visibilidad instantáneo:** unos 29 por fotograma respondidos; TestVisible desaparece
+  del perfil. Aun así los fps siguen en unos 29, porque ahora el juego espera en otro sitio.
+- **Lo que queda arriba en el perfil:**
+  - `func_020c550c`, con un 9-10 %. Es G3X_GetClipMtx: sondea el bit 27 de GXSTAT y luego lee
+    la matriz de recorte de 0x640.
+  - DisableIRQ, con un 8-9 %.
+  - Las llamadas desde RenderCommand_7+0x11c (7-8 %) y ConfigureDMATransferAtomic+0x18 (8 %).
+  - En total, más o menos una quinta parte del hilo del juego se va en esperar a que el núcleo de
+    geometría vacíe la cola, para leer la matriz de recorte actual unas 37 veces por fotograma.
+  - El núcleo de geometría está ocupado un ~46 % del tiempo: no es el límite.
+
+Cambios:
+- **MATRICES 3D EN SOMBRA** (opción "Shadow 3D matrices", On por defecto):
+  - El hilo del juego mantiene su propia copia del estado de matrices: proyección, posición, vector,
+    pilas y modo.
+  - Un decodificador propio (empaquetado del FIFO y puertos) procesa cada comando que se escribe:
+    ejecuta los de matrices (0x10-0x1C) y solo cuenta los parámetros del resto.
+  - Las lecturas de 0x640 (recorte = posición × proyección) y 0x680 (vector) salen de la copia.
+  - GXSTAT con la cola ocupada responde "no ocupado", con los niveles de pila de la copia. El resto
+    de resultados (POSTEST, VECTEST, contadores) siguen esperando a la cola al leerlos.
+  - En cada VBlank, con la cola vacía, la copia se compara con el estado real y se reemplaza por
+    él. Las discrepancias se cuentan en el log (`v034 shadow 3D matrices ... mismatches`).
+- **Menú:**
+  - En inglés y con lista que se desplaza: 18 filas visibles, letra de 20 y barra de desplazamiento.
+  - Primero Screen layout, 16:9 widescreen, Show FPS y Smooth 3D textures. El resto se ordena
+    alfabéticamente con `qsort` al abrir el menú, así que las opciones futuras se colocan solas.
+  - Trucos: "Battle cheats" (Experience, Gold). Las disposiciones y los valores también en inglés.
+  - El menú usa una tabla (`item_name`, `item_value`, `item_change`) en lugar de índices fijos.
+- **Diagnóstico** del botón "× Menu" del juego (petición: moverlo a la esquina en 16:9):
+  `v034 corner A/B` cuenta los píxeles opacos por capa en x 176-255, y 0-39, para saber si es un
+  sprite o un fondo antes de moverlo.
+- **Ajustes:** versión 34, 31 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
