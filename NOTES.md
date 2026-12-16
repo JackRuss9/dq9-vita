@@ -993,6 +993,21 @@ de C.
   informe (~7 ms por cuadro 3D).
 - Otros datos v048: ~135 lotes por cuadro 3D, glDrawArrays ~4,6 ms por cuadro 3D.
 
+## v050: el tirón cada ~7 s era el propio log
+
+v049: sin crash. Campo 16:9 nativo Full display: 0-1 presentaciones descartadas por informe,
+espera de swap ~29 ms por informe; fps del juego 42-47 (CPU). El usuario nota un tirón cada
+~7 s = cada informe (300 cuadros a ~45 fps). En ese cuadro: ~35 `sceIoWrite` síncronos a la
+tarjeta desde el hilo del juego, más dos `glFinish` (cola GPU ~9 ms) y otro en el hilo 3D.
+
+- "Log written in background" (On): vita_log copia a un buffer doble de 64 KB; un hilo de baja
+  prioridad lo escribe (cada 0,5 s o al pasar la mitad). Log "v050 log in the background: lines
+  dropped".
+- "GPU timing in log" (Off por defecto): los glFinish de las mediciones GPU sólo si se activa.
+- Otros datos v049: 3D state cache Off -> glDrawArrays 1,0-1,5 s/informe vs 0,65-1,0 s On;
+  hilo 3D ocupado ~4,6 s de ~6,6 s por informe (envío ~30 ms por cuadro 3D: siguiente cuello);
+  VRAM libre de vitaGL ~1,5 MB y RAM ~0,8 MB (justo).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
