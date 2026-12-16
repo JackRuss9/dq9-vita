@@ -709,6 +709,49 @@ Resultados del log de la v038, en el campo con "Game profile (log)":
     1.5 ms en 4:3 con caché. Hay algo muy caro o una sincronización mala en la composición ancha
     directa; queda por investigar.
 
+### v040 — cola de geometría por lotes; toque trasero cambia la disposición
+
+Resultados del log de la v039 (prueba de resolución en el campo, 16:9):
+
+| Objetivo del 3D | fps |
+|---|---|
+| 344×192 | 33.4-33.8 |
+| 680×384 | 33.3-33.7 |
+| 960×544 | 32.6-33.0 |
+| 1016×576 | 31.5-32.5 |
+| 1352×768 | 29.9 |
+
+- **Conclusión:** la resolución apenas cambia los fps. El límite es la CPU del hilo del juego, no la
+  GPU.
+- El "3D GPU" de `glFinish` da ~27 ms también a 344×192, así que no depende de los píxeles (quizá
+  cambios de estado o texturas). Por ahora no limita.
+
+Investigación del envío de geometría (~20-25 % del hilo del juego en el perfil de la v038):
+- Cada palabra hacia la FIFO 3D (~7700 por fotograma) pasa por `gx_write`, que:
+  - decodifica la palabra en sombra;
+  - lee `gxq_r`;
+  - escribe el comando en la cola;
+  - publica `gxq_w` con release.
+- **Fallo de diseño:** `gxq_w` y `gxq_r` estaban en la misma línea de caché y los escribían dos
+  núcleos a la vez, uno por palabra y el otro por comando. La línea rebotaba entre los núcleos 0 y 2
+  en cada palabra.
+
+Cambios:
+- **GEOMETRY QUEUE IN BATCHES** (opción, On por defecto):
+  - Cada contador tiene su propia línea de 64 bytes.
+  - El hilo del juego lleva su propio índice de escritura (`gxq_wl`) y una copia del índice de
+    lectura. Publica cada 32 palabras, y antes de cualquier espera o consulta de la cola
+    (`vita_gx_sync_r` y `gx_queue_busy`).
+  - El núcleo de geometría publica lo hecho cada 32 comandos y al vaciarse.
+  - Con la opción en Off se publica en cada palabra, como antes, pero con las líneas separadas.
+- **DMA rápido a la FIFO:** busca el puntero una sola vez por página de 1 KB, no por palabra.
+- **REAR TOUCH CHANGES LAYOUT** (opción, On por defecto): un toque corto (< 0.4 s y poco
+  movimiento) en la mitad derecha del panel trasero pasa a la disposición siguiente; en la izquierda,
+  a la anterior. Guarda los ajustes y lo anota en el log.
+- **Log:** `v040 geometry queue in batches` (palabras y publicaciones del fotograma de muestra) y
+  `v040 rear touch`.
+- **Ajustes:** versión 40, 38 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

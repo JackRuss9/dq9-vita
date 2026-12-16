@@ -1,0 +1,293 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 6bee181..b73fbd8 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -964,7 +964,26 @@ unsigned g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us;
+ unsigned g_vita_gx_wait_n[7], g_vita_gx_wait_t[7], g_vita_gx_busy_reads;
+ enum { GXQ_N = 1u << 16 };
+ static struct { u32 off, v; } gxq[GXQ_N];
+-static atomic_uint gxq_w, gxq_r;
++/* v040 GEOMETRY QUEUE IN BATCHES: the write and read counters were next to each other (one
++ * cache line, written by two cores: every word bounced it), and both were published for every
++ * word (~7700 words a frame, a fifth of the game thread in the v038 profile). Each now has its
++ * own line; the game thread keeps its own write count (gxq_wl) and a cached read count, and
++ * publishes every GXQ_BATCH words and before anything that waits for or asks about the queue;
++ * the worker publishes what it has done every GXQ_BATCH commands and when it runs dry. */
++static struct { atomic_uint v; char pad[60]; } gxq_wc __attribute__((aligned(64))), gxq_rc __attribute__((aligned(64)));
++#define gxq_w (gxq_wc.v)
++#define gxq_r (gxq_rc.v)
++int g_vita_gx_batch = 1;
++unsigned g_vita_gx_publishes;
++static unsigned gxq_wl, gxq_wpub, gxq_rcache;                       /* game thread only */
++enum { GXQ_BATCH = 32 };
++static inline void gxq_publish(void) {
++    if (gxq_wpub != gxq_wl) {
++        gxq_wpub = gxq_wl;
++        atomic_store_explicit(&gxq_w, gxq_wl, memory_order_release);
++        ++g_vita_gx_publishes;
++    }
++}
+ static int gx_worker_state = -1;                                    /* -1 not tried, 0 unavailable, 1 running */
+ 
+ extern int g_vita_worker_spin;
+@@ -991,14 +1010,17 @@ static int gx_worker(SceSize size, void* arg) {
+         if (!busy_from) busy_from = sceKernelGetSystemTimeWide();
+         while (r != w) {                                            /* everything queued so far */
+             gx_write_now(gxq[r % GXQ_N].off, gxq[r % GXQ_N].v);
+-            atomic_store_explicit(&gxq_r, ++r, memory_order_release);
++            ++r;
++            if (!g_vita_gx_batch || (r % GXQ_BATCH) == 0) atomic_store_explicit(&gxq_r, r, memory_order_release);
+         }
++        atomic_store_explicit(&gxq_r, r, memory_order_release);
+     }
+     return 0;
+ }
+ 
+ void vita_gx_sync_r(int why) {
+-    unsigned w = atomic_load_explicit(&gxq_w, memory_order_relaxed);
++    gxq_publish();
++    unsigned w = gxq_wl;
+     if (atomic_load_explicit(&gxq_r, memory_order_acquire) == w) return;
+     uint64_t t0 = sceKernelGetSystemTimeWide();
+     while (atomic_load_explicit(&gxq_r, memory_order_acquire) != w) {}
+@@ -1008,7 +1030,9 @@ void vita_gx_sync_r(int why) {
+     ++g_vita_gx_wait_n[why]; g_vita_gx_wait_t[why] += us;
+ }
+ static inline int gx_queue_busy(void) {
+-    return gx_worker_state == 1 && atomic_load_explicit(&gxq_r, memory_order_acquire) != atomic_load_explicit(&gxq_w, memory_order_relaxed);
++    if (gx_worker_state != 1) return 0;
++    gxq_publish();                         /* (the game may poll until it is done: let it run) */
++    return atomic_load_explicit(&gxq_r, memory_order_acquire) != gxq_wl;
+ }
+ #else
+ static inline void vita_gx_sync_r(int why) { (void)why; }
+@@ -1151,11 +1175,15 @@ void gx_write(u32 off, u32 v) {
+             vita_log("v021 geometry worker: %s (%08x)\n", gx_worker_state ? "running" : "unavailable", (unsigned)t);
+         }
+         if (gx_worker_state) {
+-            unsigned w = atomic_load_explicit(&gxq_w, memory_order_relaxed);
+-            while (w - atomic_load_explicit(&gxq_r, memory_order_acquire) >= GXQ_N) {}
++            unsigned w = gxq_wl;
++            if (w - gxq_rcache >= GXQ_N) {
++                gxq_publish();
++                while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) {}
++            }
+             gxq[w % GXQ_N].off = off;
+             gxq[w % GXQ_N].v = v;
+-            atomic_store_explicit(&gxq_w, w + 1, memory_order_release);
++            gxq_wl = w + 1;
++            if (!g_vita_gx_batch || (gxq_wl % GXQ_BATCH) == 0) gxq_publish();
+             ++g_vita_gx_queued;
+             return;
+         }
+diff --git a/runtime/io.c b/runtime/io.c
+index a75c587..5b182dd 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -164,13 +164,18 @@ static void dma_run(Core* k, int ch) {
+             }
+             count -= done / (uint32_t)step;
+         } else if (word && dctl == 2 && (t & ~0x3Fu) == 0x04000400u && sctl != 2) {
+-            for (; count; --count) {
++            while (count) {                    /* v040: one lookup per 1 KB page */
+                 uint8_t* src = mem9_ptr(s, 0);
+                 if (!src) break;
+-                uint32_t v; memcpy(&v, src, 4);
+-                gx_write(0x400, v);
+-                if (sctl == 0) s += 4; else s -= 4;
+-                ++g_vita_dma_fast_fifo;
++                uint32_t n = sctl == 0 ? (0x400 - (s & 0x3FF)) / 4 : (s & 0x3FF) / 4 + 1;
++                if (n > count) n = count;
++                for (uint32_t i = 0; i < n; ++i) {
++                    uint32_t v; memcpy(&v, src, 4);
++                    gx_write(0x400, v);
++                    if (sctl == 0) { src += 4; s += 4; } else { src -= 4; s -= 4; }
++                }
++                count -= n;
++                g_vita_dma_fast_fifo += n;
+             }
+         }
+     }
+@@ -255,6 +260,9 @@ static void vita_profile_new_frame(void) {
+         { extern int g_vita_gx_async; extern unsigned g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us;
+           vita_log("v021 geometry core 1 %d: this frame %u words queued, %u waits, %u us waiting\n",
+                    g_vita_gx_async, g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us);
++          extern int g_vita_gx_batch; extern unsigned g_vita_gx_publishes;
++          vita_log("v040 geometry queue in batches %d: this frame %u words published in %u steps\n",
++                   g_vita_gx_batch, g_vita_gx_queued, g_vita_gx_publishes);
+           extern unsigned g_vita_gx_wait_n[7], g_vita_gx_wait_t[7], g_vita_gx_busy_reads;
+           vita_log("v022 geometry waits (count/us): read %u/%u, GXSTAT ack %u/%u, tags %u/%u, VBlank %u/%u, line 215 %u/%u, capture %u/%u, other %u/%u; GXSTAT busy answers %u\n",
+                    g_vita_gx_wait_n[0], g_vita_gx_wait_t[0], g_vita_gx_wait_n[1], g_vita_gx_wait_t[1], g_vita_gx_wait_n[2], g_vita_gx_wait_t[2],
+@@ -279,6 +287,7 @@ static void vita_profile_new_frame(void) {
+         sample_switches = g_vita_coro_switches;
+         { extern unsigned g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us, g_vita_gx_wait_n[7], g_vita_gx_wait_t[7], g_vita_gx_busy_reads;
+           g_vita_gx_queued = g_vita_gx_syncs = g_vita_gx_wait_us = g_vita_gx_busy_reads = 0;
++          { extern unsigned g_vita_gx_publishes; g_vita_gx_publishes = 0; }
+           memset(g_vita_gx_wait_n, 0, sizeof g_vita_gx_wait_n); memset(g_vita_gx_wait_t, 0, sizeof g_vita_gx_wait_t); }
+     }
+ }
+diff --git a/vita/build.mk b/vita/build.mk
+index ae70685..88d72fd 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v039$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v040$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index c19a241..5b19201 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -120,7 +120,12 @@ static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+ extern int g_vita_smooth_textures;
+ static int fps_tenths, drawn_tenths;
+ static unsigned held_menu_buttons;
+-static SceTouchPanelInfo touch_panel;
++static SceTouchPanelInfo touch_panel, rear_panel;
++/* v040 REAR TOUCH CHANGES THE LAYOUT: a short tap (under 0.4 s, little movement) on the right
++ * half of the rear panel goes to the next screen layout, on the left half to the previous one
++ * (as seen from the front). Holding the console (long touches, slides) does nothing. */
++int g_vita_rear_layout = 1;
++static unsigned layout_changes_by_rear;
+ static SceUID log_fd = -1;
+ unsigned int _newlib_heap_size_user = 96 * 1024 * 1024;
+ int dqix_main(int argc, char** argv);
+@@ -162,7 +167,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.39, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.40, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -198,9 +203,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -226,6 +231,8 @@ static void load_settings(void) {
+     g_vita_render_async = rasync != 0;
+     g_vita_swap_async = sasync != 0;
+     g_vita_render_lazy = lazy3d != 0;
++    g_vita_gx_batch = gxbatch != 0;
++    g_vita_rear_layout = rear != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -246,7 +253,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 37 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 40 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout);
+     fclose(file);
+ }
+ 
+@@ -269,6 +276,8 @@ void frontend_init(int argc, char** argv) {
+     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+     if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &touch_panel) >= 0)
+         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
++    if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &rear_panel) >= 0)          /* v040 */
++        sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
+     load_settings();
+     g_vita_fast_coro = fast_switch && g_vita_fiber_pool_ok;
+     vita_log("v028 settings: wide169=%d; v030: only_shown=%d snd_realtime=%d\n", wide169, only_shown, snd_realtime);
+@@ -434,7 +443,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -471,6 +480,8 @@ static const char* item_name(int id) {
+     case M_RASYNC: return "3D rendering on core 1";
+     case M_SWAP: return "Screen swap on core 1";
+     case M_LAZY3D: return "3D only for shown frames";
++    case M_GXBATCH: return "Geometry queue in batches";
++    case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+     return "";
+@@ -511,6 +522,8 @@ static const char* item_value(int id) {
+     case M_RASYNC: return on_off(g_vita_render_async);
+     case M_SWAP: return on_off(g_vita_swap_async);
+     case M_LAZY3D: return on_off(g_vita_render_lazy);
++    case M_GXBATCH: return on_off(g_vita_gx_batch);
++    case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+     }
+     return "";
+@@ -550,6 +563,8 @@ static void item_change(int id, int left) {
+     case M_RASYNC: g_vita_render_async = !g_vita_render_async; break;
+     case M_SWAP: g_vita_swap_async = !g_vita_swap_async; break;
+     case M_LAZY3D: g_vita_render_lazy = !g_vita_render_lazy; break;
++    case M_GXBATCH: g_vita_gx_batch = !g_vita_gx_batch; break;
++    case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+     }
+ }
+@@ -653,6 +668,32 @@ static void fps_update(int reset) {
+     drawn_frames = 0;
+ }
+ 
++static void save_settings(void);
++static void rear_touch(void) {
++    static int down, x0, y0, x1, y1;
++    static uint64_t t0;
++    if (!g_vita_rear_layout || rear_panel.maxAaX <= rear_panel.minAaX) { down = 0; return; }
++    SceTouchData d;
++    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &d, 1) <= 0) return;
++    uint64_t now = sceKernelGetSystemTimeWide();
++    if (d.reportNum > 0) {
++        if (!down) { down = 1; t0 = now; x0 = x1 = d.report[0].x; y0 = y1 = d.report[0].y; }
++        else { x1 = d.report[0].x; y1 = d.report[0].y; }
++        return;
++    }
++    if (!down) return;
++    down = 0;
++    int span = rear_panel.maxAaX - rear_panel.minAaX;
++    int moved = abs(x1 - x0) + abs(y1 - y0);
++    if (now - t0 > 400000 || moved * 8 > span) return;
++    int left = x0 < rear_panel.minAaX + span / 2;
++    layout = cycle(layout, LAYOUT_COUNT, left);
++    ++layout_changes_by_rear;
++    clear_buffers = 3;
++    save_settings();
++    vita_log("v040 rear touch: layout %s (%s half)\n", layouts[layout].name, left ? "left" : "right");
++}
++
+ void frontend_frame(void) {
+     if (g_frame == 0 || g_frame == 1 || g_frame == 60 || g_frame == 300)
+         vita_log("VBlank at frame %llu\n", (unsigned long long)g_frame);
+@@ -669,6 +710,7 @@ void frontend_frame(void) {
+         pad.buttons &= ~held_menu_buttons;
+     }
+     read_game_input(pad);
++    rear_touch();
+     vita_cheats_frame();
+     uint64_t start = g_frame % 300 == 60 ? sceKernelGetSystemTimeWide() : 0;
+     vita_audio_push();
