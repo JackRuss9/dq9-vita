@@ -783,6 +783,33 @@ Cambios:
 - **Log:** `v041 no wait at 3D scene start` (reconocimientos en cola por fotograma).
 - **Ajustes:** versión 41, 39 campos.
 
+### v042 — no esperar a una GPU ocupada al presentar
+
+Resultados del log de la v041 (campo, 16:9):
+- **"No wait at 3D scene start":**
+  - Funciona sin fallos visibles: el usuario no informa de ninguno.
+  - Las esperas de "GXSTAT ack" pasan de 1-6 ms por fotograma a 0. Se ponen en cola unos 4.5
+    reconocimientos por fotograma.
+  - Los fps no cambian: 32.9-33.7 con On y 32.8-33.3 con Off.
+  - Conclusión: el sondeo y la espera de G3X_Reset no eran tiempo perdido neto. El núcleo de
+    geometría tiene que terminar igualmente antes del VBlank, y ese trabajo está en el camino
+    crítico.
+- **Lo que sí sigue costando en el hilo del juego:**
+  - La espera al hilo del núcleo 1 al presentar: 36-80 veces cada 300 fotogramas, 0.24-0.68 s, es
+    decir ~1-2 ms por fotograma.
+  - El motivo es que en 16:9 cada swap espera ~65 ms a la GPU (6.5 s cada 100 swaps).
+  - El `glFinish` de la composición da ~240 ms en 16:9 a 960×544; en la prueba de la v039 daba
+    ~88 ms con el 3D a 344×192.
+
+Cambios:
+- **NO WAIT FOR A BUSY GPU** (opción, On por defecto): si el hilo del núcleo 1 sigue haciendo swap o
+  dibujando, ese fotograma no se presenta y el juego continúa. El siguiente fotograma dibujado
+  muestra la imagen más nueva. Nunca se salta el fotograma del informe del log.
+- **Log:** `v042 no wait for a busy GPU` (presentaciones saltadas).
+- **Ajustes:** versión 42, 40 campos.
+- **Pendiente:** perfil del juego con la v041/v042 para ver el reparto real ahora que las esperas de
+  geometría ya no existen. Investigar por qué la composición ancha cuesta tanto a la GPU.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
