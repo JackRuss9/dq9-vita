@@ -752,6 +752,37 @@ Cambios:
   `v040 rear touch`.
 - **Ajustes:** versión 40, 38 campos.
 
+### v041 — sin espera al empezar cada escena 3D
+
+Resultados del log de la v040 (campo, 16:9):
+- **Toque trasero:** funciona en los dos sentidos y recorre todas las disposiciones.
+- **Cola por lotes:**
+  - Publica unas 880 veces por fotograma, frente a ~22 000 antes.
+  - fps 32.5-33.8 con On y 31.8-32.8 con Off: ~+1 fps.
+  - En el perfil, la llamada desde `ConfigureDMATransferAtomic` baja de 10-11 % a 7-8 %, y
+    DisableIRQ de 11 % a 8 %.
+- **Lo que sube al primer puesto:** `func_020c52f8` (6-10 %) y su llamada desde
+  `func_ov017_021960b8+0x68` (6-10 %).
+  - `func_020c52f8` es G3X_Reset: sondea GXSTAT hasta que el bit 27 (geometría ocupada) se apaga y
+    luego escribe GXSTAT con el bit 15 (reconocer el error de pila y reiniciar la pila de
+    proyección).
+  - `func_ov017_021960b8` empieza cada escena 3D llamándola.
+  - El sondeo pasaba por la rama del test de caja instantáneo, que sí decía "ocupado". Además, la
+    escritura con el bit 15 esperaba a vaciar toda la cola.
+  - En total, ~20 % del hilo del juego esperando al núcleo de geometría.
+
+Cambios:
+- **NO WAIT AT 3D SCENE START** (opción, On por defecto):
+  - Con las matrices en sombra activas, GXSTAT tras un test de caja ya no dice "ocupado" (bit 27).
+    Cualquier lectura de resultados lee la copia o espera allí mismo.
+  - La escritura de GXSTAT con el bit 15 entra en la cola, en orden, como la pseudo-orden 0x601:
+    solo el reconocimiento, que borra el bit 15 y pone a cero `sp_proj`/`sp_tex`.
+  - Los bits del modo de IRQ y la IRQ se tratan en el hilo del juego, como en la v022.
+  - Mientras el reconocimiento está en cola, la lectura en sombra de GXSTAT da el bit 15 a 0.
+  - La copia en sombra ya ponía `sp_proj` a 0.
+- **Log:** `v041 no wait at 3D scene start` (reconocimientos en cola por fotograma).
+- **Ajustes:** versión 41, 39 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

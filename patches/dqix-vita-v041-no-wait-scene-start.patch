@@ -1,0 +1,202 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index b73fbd8..1fcfcea 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -936,6 +936,7 @@ int gx_irq_line(void) { u32 m = gx_irqmode >> 30; return m == 1 || m == 2; }
+ 
+ static void gx_write_now(u32 off, u32 v) {
+     if (off >= 0x400 && off < 0x440) { fifo_write(v); return; }
++    if (off == 0x601) { gxstat &= ~0x8000u; sp_proj = 0; sp_tex = 0; return; }   /* v041: queued GXSTAT acknowledge */
+     if (off >= 0x440 && off < 0x600) { port_write((uint8_t)(0x10 + (off - 0x440) / 4), v); return; }
+     if (off == 0x600) {
+         if (v & 0x8000) { gxstat &= ~0x8000u; sp_proj = 0; sp_tex = 0; }
+@@ -984,7 +985,22 @@ static inline void gxq_publish(void) {
+         ++g_vita_gx_publishes;
+     }
+ }
+-static int gx_worker_state = -1;                                    /* -1 not tried, 0 unavailable, 1 running */
++static int gx_worker_state = -1;
++int g_vita_gx_ackq = 1;
++unsigned g_vita_gx_ackq_n;
++static unsigned gx_ack_seq;
++static inline void gx_push(u32 off, u32 v) {
++    unsigned w = gxq_wl;
++    if (w - gxq_rcache >= GXQ_N) {
++        gxq_publish();
++        while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) {}
++    }
++    gxq[w % GXQ_N].off = off;
++    gxq[w % GXQ_N].v = v;
++    gxq_wl = w + 1;
++    if (!g_vita_gx_batch || (gxq_wl % GXQ_BATCH) == 0) gxq_publish();
++    ++g_vita_gx_queued;
++}                                    /* -1 not tried, 0 unavailable, 1 running */
+ 
+ extern int g_vita_worker_spin;
+ volatile unsigned g_vita_gx_busy_us, g_vita_gx_sleeps;
+@@ -1175,19 +1191,24 @@ void gx_write(u32 off, u32 v) {
+             vita_log("v021 geometry worker: %s (%08x)\n", gx_worker_state ? "running" : "unavailable", (unsigned)t);
+         }
+         if (gx_worker_state) {
+-            unsigned w = gxq_wl;
+-            if (w - gxq_rcache >= GXQ_N) {
+-                gxq_publish();
+-                while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) {}
+-            }
+-            gxq[w % GXQ_N].off = off;
+-            gxq[w % GXQ_N].v = v;
+-            gxq_wl = w + 1;
+-            if (!g_vita_gx_batch || (gxq_wl % GXQ_BATCH) == 0) gxq_publish();
+-            ++g_vita_gx_queued;
++            gx_push(off, v);
+             return;
+         }
+     }
++    /* v041 NO WAIT AT 3D SCENE START: G3X_Reset (func_020c52f8, at the start of every 3D scene)
++     * waits for the engine and writes GXSTAT with bit 15 (clear the matrix stack error, reset
++     * the projection stack): that write waited for the whole queue (with the poll before it,
++     * ~20 % of the game thread in the v040 profile). It is queued now, in order (0x601: the
++     * acknowledge alone; the IRQ mode bits are the game thread's, as below). */
++    if (g_vita_gx_async && g_vita_gx_ackq && off == 0x600 && (v & 0x8000) && gx_worker_state == 1) {
++        gx_irqmode = v & 0xC0000000u;
++        gx_push(0x601, v);
++        gx_ack_seq = gxq_wl;
++        gxq_publish();
++        ++g_vita_gx_ackq_n;
++        if (gx_irq_line()) irq_raise(&g_c9, IRQ_GXFIFO);
++        return;
++    }
+     /* v022: a GXSTAT write that only sets the FIFO IRQ mode (the game's GXFIFO handler,
+      * many times a frame) changes nothing the worker uses: no wait. (gxstat's bits 30-31
+      * are left alone: only gx_irqmode is read for them, and the worker writes gxstat.) */
+@@ -1209,13 +1230,17 @@ u32 gx_read(u32 off) {
+      * game polls again. Its IRQ handler only wants bits 30-31, which are the game's. */
+     if (off == 0x600 && box_answered) {
+         u32 v = gx_irqmode | 2u;                                   /* test done: inside */
++        /* (v041: with the shadow matrices the geometry is never reported busy: whatever reads
++         * a result reads the copy or waits there; G3X_Reset polled bit 27 here, 10 % of the game) */
++        if (g_vita_gx_shadow && g_vita_gx_ackq) { v |= 1u << 25 | (gx_queue_busy() ? 0 : 1u << 26); return v; }
+         v |= gx_queue_busy() ? 1u << 27 | 1u << 25 : 1u << 25 | 1u << 26;
+         return v;
+     }
+     if (g_vita_gx_shadow && g_vita_gx_async && gx_queue_busy()) {
+         if (off == 0x600) {                       /* not busy: what waits on results reads them (and waits there) */
+             ++g_vita_gx_shadow_reads;
+-            return (gxstat & 0x00008000u) | gx_irqmode | (u32)(sh.sp_pos & 31) << 8 | (u32)(sh.sp_proj & 1) << 13 | 1u << 25;
++            u32 err = (int)(atomic_load_explicit(&gxq_r, memory_order_acquire) - gx_ack_seq) < 0 ? 0 : (gxstat & 0x00008000u);
++            return err | gx_irqmode | (u32)(sh.sp_pos & 31) << 8 | (u32)(sh.sp_proj & 1) << 13 | 1u << 25;
+         }
+         if (off >= 0x640 && off < 0x680) {
+             ++g_vita_gx_shadow_reads;
+diff --git a/runtime/io.c b/runtime/io.c
+index 5b182dd..adea6b7 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -260,7 +260,9 @@ static void vita_profile_new_frame(void) {
+         { extern int g_vita_gx_async; extern unsigned g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us;
+           vita_log("v021 geometry core 1 %d: this frame %u words queued, %u waits, %u us waiting\n",
+                    g_vita_gx_async, g_vita_gx_queued, g_vita_gx_syncs, g_vita_gx_wait_us);
+-          extern int g_vita_gx_batch; extern unsigned g_vita_gx_publishes;
++          extern int g_vita_gx_batch, g_vita_gx_ackq; extern unsigned g_vita_gx_publishes, g_vita_gx_ackq_n;
++          vita_log("v041 no wait at 3D scene start %d: %u GXSTAT acknowledges queued this frame\n", g_vita_gx_ackq, g_vita_gx_ackq_n);
++          g_vita_gx_ackq_n = 0;
+           vita_log("v040 geometry queue in batches %d: this frame %u words published in %u steps\n",
+                    g_vita_gx_batch, g_vita_gx_queued, g_vita_gx_publishes);
+           extern unsigned g_vita_gx_wait_n[7], g_vita_gx_wait_t[7], g_vita_gx_busy_reads;
+diff --git a/vita/build.mk b/vita/build.mk
+index 88d72fd..a5c938a 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v040$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v041$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 5b19201..14713e3 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -167,7 +167,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.40, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.41, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -203,9 +203,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -233,6 +233,7 @@ static void load_settings(void) {
+     g_vita_render_lazy = lazy3d != 0;
+     g_vita_gx_batch = gxbatch != 0;
+     g_vita_rear_layout = rear != 0;
++    g_vita_gx_ackq = ackq != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -253,7 +254,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 40 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 41 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq);
+     fclose(file);
+ }
+ 
+@@ -443,7 +444,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -481,6 +482,7 @@ static const char* item_name(int id) {
+     case M_SWAP: return "Screen swap on core 1";
+     case M_LAZY3D: return "3D only for shown frames";
+     case M_GXBATCH: return "Geometry queue in batches";
++    case M_ACKQ: return "No wait at 3D scene start";
+     case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+@@ -523,6 +525,7 @@ static const char* item_value(int id) {
+     case M_SWAP: return on_off(g_vita_swap_async);
+     case M_LAZY3D: return on_off(g_vita_render_lazy);
+     case M_GXBATCH: return on_off(g_vita_gx_batch);
++    case M_ACKQ: return on_off(g_vita_gx_ackq);
+     case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+     }
+@@ -564,6 +567,7 @@ static void item_change(int id, int left) {
+     case M_SWAP: g_vita_swap_async = !g_vita_swap_async; break;
+     case M_LAZY3D: g_vita_render_lazy = !g_vita_render_lazy; break;
+     case M_GXBATCH: g_vita_gx_batch = !g_vita_gx_batch; break;
++    case M_ACKQ: g_vita_gx_ackq = !g_vita_gx_ackq; break;
+     case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+     }
