@@ -1,0 +1,176 @@
+diff --git a/vita/build.mk b/vita/build.mk
+index d660439..c6d6be2 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v043$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v044$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index e01f70d..4f48f31 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -90,6 +90,7 @@ static uint64_t frame_start_us, ema_us = 16667;
+ static unsigned level_frames;
+ static uint64_t last_frame_end;
+ static unsigned hold_sleeps, hold_us;   /* v043 */
++int g_vita_smart_cap = 1;
+ 
+ int vita_frame_should_draw(int must) {
+     uint64_t now = sceKernelGetSystemTimeWide();
+@@ -168,7 +169,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.43, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.44, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -204,9 +205,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -236,6 +237,8 @@ static void load_settings(void) {
+     g_vita_rear_layout = rear != 0;
+     g_vita_gx_ackq = ackq != 0;
+     g_vita_present_skip = pskip != 0;
++    g_vita_smart_cap = smartcap != 0;
++    g_vita_r3d_low = r3dlow != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -256,7 +259,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 42 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 44 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low);
+     fclose(file);
+ }
+ 
+@@ -446,7 +449,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -486,6 +489,8 @@ static const char* item_name(int id) {
+     case M_GXBATCH: return "Geometry queue in batches";
+     case M_ACKQ: return "No wait at 3D scene start";
+     case M_PSKIP: return "No wait for a busy GPU";
++    case M_SMARTCAP: return "Smart 60 FPS cap";
++    case M_R3DLOW: return "2D before 3D on core 1";
+     case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+@@ -530,6 +535,8 @@ static const char* item_value(int id) {
+     case M_GXBATCH: return on_off(g_vita_gx_batch);
+     case M_ACKQ: return on_off(g_vita_gx_ackq);
+     case M_PSKIP: return on_off(g_vita_present_skip);
++    case M_SMARTCAP: return on_off(g_vita_smart_cap);
++    case M_R3DLOW: return on_off(g_vita_r3d_low);
+     case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+     }
+@@ -573,6 +580,8 @@ static void item_change(int id, int left) {
+     case M_GXBATCH: g_vita_gx_batch = !g_vita_gx_batch; break;
+     case M_ACKQ: g_vita_gx_ackq = !g_vita_gx_ackq; break;
+     case M_PSKIP: g_vita_present_skip = !g_vita_present_skip; break;
++    case M_SMARTCAP: g_vita_smart_cap = !g_vita_smart_cap; break;
++    case M_R3DLOW: g_vita_r3d_low = !g_vita_r3d_low; break;
+     case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+     }
+@@ -786,8 +795,24 @@ void frontend_frame(void) {
+         g_vita_sub = 6;
+         present(show_fps ? fps_pixels : NULL, (Rect){8, 8, FPS_W, FPS_H});
+         g_vita_sub = 7;
+-    } else {
+-        g_vita_sub = 14;
++    }
++    g_vita_sub = 14;
++    if (g_vita_smart_cap) {
++        /* v044 SMART 60 FPS CAP: v016 slept every undrawn frame up to 16.6 ms, even while the
++         * game ran at ~34 a second on average (11-13 % of the game thread in the v043 profile:
++         * the fast frames were held back and the slow ones never caught up). Now only a time
++         * budget: each frame may end 16.67 ms after the one before it on average; a frame
++         * sleeps only if the game is ahead of that (up to 50 ms of credit kept), for drawn and
++         * undrawn frames alike. */
++        static uint64_t due;
++        uint64_t now = sceKernelGetSystemTimeWide();
++        due = due ? due + 16667 : now;
++        if (due + 50000 < now) due = now - 50000;
++        if (now < due) {
++            sceKernelDelayThread((SceUInt)(due - now));
++            ++hold_sleeps; hold_us += (unsigned)(sceKernelGetSystemTimeWide() - now);
++        }
++    } else if (!g_vita_frame_drawn) {
+         /* v016: an undrawn frame has no VSync wait: hold the game to 60 frames a second. */
+         uint64_t now = sceKernelGetSystemTimeWide();
+         if (last_frame_end && now - last_frame_end < 16600) {
+diff --git a/vita/gpu.c b/vita/gpu.c
+index 946a420..0d78ba9 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -693,20 +693,34 @@ static void render_flush(int drop) {
+     ++g_vita_render_waits;
+     g_vita_render_wait_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+ }
++/* v044 2D BEFORE 3D ON CORE 1: the 3D render thread shares core 1 with the 2D line worker at
++ * the same priority; a 3D frame being drawn (5-6 ms) held the 2D lines back and the game waited
++ * for them at VBlank (12-14 % of the game thread in the v043 profile). The render thread now
++ * runs at a lower priority: the 2D worker takes the core whenever it has lines. */
++int g_vita_r3d_low = 1;
++static int r3d_prio_set = -1;
++static void render_thread_priority(void) {
++    if (render_thread < 0 || r3d_prio_set == g_vita_r3d_low) return;
++    r3d_prio_set = g_vita_r3d_low;
++    int r = sceKernelChangeThreadPriority(render_thread, g_vita_r3d_low ? 0x10000100 + 8 : 0x10000100);
++    vita_log("v044 3D render thread priority %s: %08x\n", g_vita_r3d_low ? "below the 2D worker" : "same as the 2D worker", (unsigned)r);
++}
+ static void render_thread_start(void) {
+     if (render_thread == -1 && gl_lock >= 0) {
+         extern int g_vita_core_layout;
+         job_sema = sceKernelCreateSema("dq9_r3d_job", 0, 0, 1, NULL);
+         job_lock = sceKernelCreateMutex("dq9_r3d_q", 0, 0, NULL);
+         SceUID t = job_sema >= 0 && job_lock >= 0
+-                 ? sceKernelCreateThread("dq9_r3d", render_main, 0x10000100, 256 * 1024, 0,
++                 ? sceKernelCreateThread("dq9_r3d", render_main, g_vita_r3d_low ? 0x10000100 + 8 : 0x10000100, 256 * 1024, 0,
+                                          g_vita_core_layout ? 0x20000 : 0x40000, NULL) : -1;
+         render_thread = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? t : -2;
++        r3d_prio_set = g_vita_r3d_low;
+         vita_log("v035 3D render thread: %s (%08x)\n", render_thread >= 0 ? "running" : "unavailable", (unsigned)t);
+     }
+ }
+ static void render(const Frame3D* frame) {
+     if (g_vita_render_async) render_thread_start();
++    render_thread_priority();
+     if (!g_vita_render_async || render_thread < 0) {
+         render_flush(1);
+         gl_enter();

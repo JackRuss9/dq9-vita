@@ -842,6 +842,41 @@ Cambios (solo diagnóstico):
   - `v043 game thread steps` en el informe del perfil.
   - `60 fps hold: sleeps, us` en la línea "Frontend".
 
+### v044 — tope de 60 fps inteligente y 2D antes que 3D en el núcleo 1
+
+Resultados del log de la v043, en el campo (16:9) con el perfil por pasos:
+
+| Paso | Peso |
+|---|---|
+| Código del juego (ARM9) | 46-56 % |
+| VBlank: esperar a que el 2D termine | 12-14 % (13-22 % en "Lado a lado") |
+| Tope de 60 fps (dormir) | 11-13 % |
+| VBlank: 3D | 2-9 % |
+| ARM7 | 5-6 % |
+| Frontend (otros) | 5-6 % |
+| Línea 215: 3D | 2-6 % |
+| Presentación | 3-5 % |
+| Temporizadores | 3-4 % |
+| Envío de audio | 0 % |
+
+- **Tope de 60 fps:** la espera de la v016 dormía cada fotograma no dibujado hasta 16.6 ms desde el
+  final del anterior. Unas 100 veces cada 300 fotogramas, ~1 s en total, aunque la media fuera de
+  ~34 fps: los fotogramas rápidos se frenaban y los lentos nunca se recuperaban.
+- **Espera al 2D en VBlank:** el hilo del 2D comparte el núcleo 1 con el hilo de dibujo 3D, con la misma
+  prioridad. Un fotograma 3D (5-6 ms de CPU) retrasa las líneas 2D, y el juego las espera en VBlank.
+
+Cambios:
+- **SMART 60 FPS CAP** (opción, On por defecto):
+  - Funciona con un presupuesto de tiempo: cada fotograma puede terminar de media 16.67 ms después
+    del anterior.
+  - Solo se duerme si el juego va adelantado. Se guardan hasta 50 ms de crédito.
+  - Vale para los fotogramas dibujados y los no dibujados.
+  - Con Off se vuelve a la espera de la v016.
+- **2D BEFORE 3D ON CORE 1** (opción, On por defecto): el hilo de dibujo 3D se crea con prioridad
+  `0x10000108`, más baja que la del hilo del 2D (`0x10000100`). El 2D se queda el núcleo en cuanto
+  tiene líneas. Al cambiar la opción se llama a `sceKernelChangeThreadPriority` (resultado en el log).
+- **Ajustes:** versión 44, 42 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
