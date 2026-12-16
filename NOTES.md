@@ -1008,6 +1008,26 @@ tarjeta desde el hilo del juego, más dos `glFinish` (cola GPU ~9 ms) y otro en 
   hilo 3D ocupado ~4,6 s de ~6,6 s por informe (envío ~30 ms por cuadro 3D: siguiente cuello);
   VRAM libre de vitaGL ~1,5 MB y RAM ~0,8 MB (justo).
 
+## v051: el decodificador del vídeo, recompilado (antes interpretado)
+
+Log de v050: sin tirones; campo 42-47 fps. El vídeo inicial (f~1600-2700): 15-25 fps, el juego
+dibuja 5-9 cuadros/s, sonido con underruns (estiramiento 1,9). Causa (encontrada con un build
+headless de PC de dqix-enhanced, `make -f build.mk FRONTEND=none`): `func_ov016_0218f088` llama
+por puntero a 0x02195f78, el decodificador de vídeo (26 KB de ARM a mano que el mapa de
+símbolos marca como datos). El juego lo copia a ITCM si hay sitio; aquí no lo hay y lo llama en
+su sitio -> `dispatch_call` no lo encuentra -> **intérprete**. Era el 66 % del hilo del juego.
+
+- `recomp/build.py --code code.txt`: código marcado como datos que se recompila. Modo `flat`
+  para código a mano: llamadas, retornos y saltos calculados dentro de la función son `goto`
+  (un único `switch` compartido al final: con uno por salto GCC no terminaba); sólo un salto al
+  lr de entrada vuelve. Las etiquetas: constantes pc±n dentro de la función y tablas de
+  offsets desde ellas (281 encontradas solas) + las de `code.txt` (vistas en ejecución).
+- Verificación en PC: comparación de 380 llamadas intérprete vs recompilado (registros + RAM +
+  DTCM + VRAM idénticos) y volcado de cuadros 100-2700: **idénticos bit a bit** al original.
+  0 saltos fuera (`flat_escape`) en 4500 cuadros.
+- Opción "Recompiled video decoder" (On; Off = intérprete). Log "v051 recompiled video
+  decoder: calls, us".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

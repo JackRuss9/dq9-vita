@@ -1,0 +1,399 @@
+diff --git a/code.txt b/code.txt
+new file mode 100644
+index 0000000..e1b49da
+--- /dev/null
++++ b/code.txt
+@@ -0,0 +1,57 @@
++# Code that the symbol map labels as data, recompiled as functions:
++#   <module> <address> <size> <arm|thumb> [flat]   ('flat': hand-written code whose calls,
++#   returns and computed jumps stay inside one C function), or <module> <address> label
++# v051: ov016's video decoder (the opening movie). The game copies it to ITCM when there
++# is room, else calls it where it is (it does here): it ran in the interpreter.
++ov016 02195f78 659c arm flat
++# targets of its computed jumps (table at 0x02196118, `bx r4`, returns to computed lr)
++ov016 0219614c label
++ov016 02196174 label
++ov016 0219618c label
++ov016 021961a4 label
++ov016 021961bc label
++ov016 021961d4 label
++ov016 021961ec label
++ov016 02196208 label
++ov016 0219787c label
++ov016 02197940 label
++ov016 02196074 label
++ov016 021978cc label
++ov016 02197970 label
++ov016 02197db8 label
++ov016 0219842c label
++ov016 02198478 label
++ov016 021989bc label
++ov016 02199130 label
++ov016 0219a17c label
++ov016 0219a328 label
++ov016 0219a448 label
++ov016 0219a5c8 label
++ov016 0219a96c label
++ov016 0219a988 label
++ov016 02198958 label
++ov016 02199f10 label
++ov016 02198818 label
++ov016 021978ec label
++ov016 021988bc label
++ov016 02197910 label
++ov016 02198734 label
++ov016 02197930 label
++ov016 02197b60 label
++ov016 02197b84 label
++ov016 02197804 label
++ov016 0219798c label
++ov016 021979ac label
++ov016 021979c8 label
++ov016 0219b504 label
++ov016 021960d0 label
++ov016 021960f4 label
++ov016 021969e8 label
++ov016 02196d3c label
++ov016 021969d0 label
++ov016 02196464 label
++ov016 0219669c label
++ov016 0219644c label
++ov016 02196684 label
++ov016 0219709c label
++ov016 02196b0c label
+diff --git a/recomp/build.py b/recomp/build.py
+index 509edcb..e07025f 100644
+--- a/recomp/build.py
++++ b/recomp/build.py
+@@ -316,6 +316,11 @@ class Recompiler:
+                     for k in range(sz):
+                         data.add(ea + k)
+                 uncond = i.cond == ""
++                if getattr(func, "flat", False) and i.flow == CALL and start <= i.target < end:
++                    labels.add(i.target)
++                    work.append(i.target)
++                if getattr(func, "flat", False) and i.flow in (CALL, CALL_REG):
++                    labels.add(a + i.size)        # where a call inside returns to
+                 if i.flow == BRANCH:
+                     if start <= i.target < end:
+                         labels.add(i.target)
+@@ -470,10 +475,45 @@ class Recompiler:
+             scale, signed = 1, True
+         return n, esize, scale, signed
+ 
++    def flat_discover(self, func, dec):
++        """v051: hand-written code builds code addresses from pc (add rX, pc, #n; tables of
++        offsets from such a base) and jumps to them: every such constant inside the function
++        is a possible target. Rediscover until no new one appears."""
++        import re as _re
++        start, end = func.addr, func.addr + func.size
++        mod = func.module
++        while True:
++            insns, labels = self.discover(func, dec)
++            found = set()
++            for i in insns.values():
++                for m in _re.finditer(r"0x([0-9A-F]{8})u ([+-]) 0x([0-9A-F]{8})u", i.body or ""):
++                    x, y = int(m.group(1), 16), int(m.group(3), 16)
++                    v = (x + y if m.group(2) == "+" else x - y) & 0xFFFFFFFF
++                    if start <= v < end and v % 4 == 0:
++                        found.add(v)
++                        # a table of offsets from v (to code inside the function)?
++                        for k in range(64):
++                            ea = v + 4 * k
++                            if ea + 4 > end:
++                                break
++                            off = dec.word(ea)
++                            t = (v + off) & 0xFFFFFFFF
++                            if off == 0:
++                                continue          # unused entry
++                            if off % 4 or not (start <= t < end):
++                                break
++                            found.add(t)
++            new = {v for v in found if v not in mod.labels and v not in insns}
++            new |= {v for v in found if v not in mod.labels and v in insns and v not in labels}
++            if not new:
++                return insns, labels
++            mod.labels |= new
++            self.stats["flat_labels"] += len(new)
++
+     def emit_func(self, func):
+         mod = func.module
+         dec = Decoder(mod.base, mod.data)
+-        insns, labels = self.discover(func, dec)
++        insns, labels = self.flat_discover(func, dec) if getattr(func, "flat", False) else self.discover(func, dec)
+         order = sorted(insns)
+         has_jump_reg = any(insns[a].flow == JUMP_REG for a in order)
+         # Only a function that explicitly loads lr with an address (not a call,
+@@ -486,6 +526,8 @@ class Recompiler:
+                f"void {func.cname}(Cpu* c) {{",
+                f"    RECOMP_ENTER({h(func.addr | func.thumb)});",
+                "    const uint32_t entry_lr = c->r[14]; (void)entry_lr;"]
++        if getattr(func, "flat", False):
++            out.append("    uint32_t flat_tgt, flat_from;")
+         start, end = func.addr, func.addr + func.size
+         tbit = 1 if func.thumb else 0
+ 
+@@ -504,6 +546,14 @@ class Recompiler:
+             return ("{ uint32_t tl = c->r[14]; " + self.call_stmt(mod, from_addr, target, func.thumb)
+                     + f" if (tl != entry_lr) dispatch_call(c, tl, {h(from_addr)}); return; }}")
+ 
++        flat = getattr(func, "flat", False)
++
++        def flat_switch(expr, from_addr):
++            """v051 FLAT FUNCTION (hand-written code: calls, returns and computed jumps
++            inside it are all gotos; only a jump to the caller's lr returns). One shared
++            switch at the end of the function (one per jump made GCC take forever)."""
++            return f"flat_tgt = ({expr}); flat_from = {h(from_addr)}; goto L_flat_dispatch;"
++
+         def local_switch(expr, from_addr):
+             cases = " ".join(f"case {h(t)}: goto L_{t:08x};" for t in sorted(labels) if t in insns)
+             if not lr_loaded:
+@@ -534,11 +584,21 @@ class Recompiler:
+                     self.stats["unhandled_insns"] += 1
+             elif i.flow == BRANCH:
+                 s = branch(i.target, a)
++            elif i.flow == CALL and flat and start <= i.target < end and i.target in insns:
++                s = f"c->r[14] = {h(ret_addr)}; goto L_{i.target:08x};"
+             elif i.flow == CALL:
+                 s = f"c->r[14] = {h(ret_addr)}; " + self.call_stmt(mod, a, i.target, i.target_thumb)
+                 tag = self.tags.get((mod.name, a))
+                 if tag:                # what this call draws carries the tag (runtime: g_gx_tag)
+                     s = f"{{ int gt = gx_tag_begin({tag}); {s} gx_tag_end(gt); }}"
++            elif i.flow == RET and flat:
++                body = i.body or ""
++                if "(void)tgt;" in body:
++                    s = body.replace("(void)tgt;", flat_switch("tgt", a))
++                elif "(void)val;" in body:            # ldr pc, [sp], #4
++                    s = body.replace("(void)val;", flat_switch("val", a))
++                else:
++                    s = "{ " + body + " uint32_t tgt = c->r[14]; " + flat_switch("tgt", a) + " }"
+             elif i.flow == RET:
+                 s = (i.body + " " if i.body else "") + "return;"
+             elif i.flow == EXC_RET:
+@@ -546,6 +606,12 @@ class Recompiler:
+             elif i.flow == STOP:
+                 s = i.body
+                 self.stats["unhandled_insns"] += 1
++            elif i.flow == CALL_REG and flat:
++                self.stats["indirect_calls"] += 1
++                s = f"{{ {i.body} c->r[14] = {h(ret_addr)}; {flat_switch('tgt', a)} }}"
++            elif i.flow == JUMP_REG and flat:
++                self.stats["indirect_jumps"] += 1
++                s = f"{{ {i.body} {flat_switch('tgt', a)} }}"
+             elif i.flow == CALL_REG:
+                 self.stats["indirect_calls"] += 1
+                 s = f"{{ {i.body} c->r[14] = {h(ret_addr)}; dispatch_call(c, tgt, {h(a)}); }}"
+@@ -581,6 +647,11 @@ class Recompiler:
+                 if idx + 1 >= len(order) or order[idx + 1] != nxt:
+                     out.append(f"    {branch(nxt, a)}")
+         out.append("    return;")
++        if flat:
++            cases = " ".join(f"case {h(t)}: goto L_{t:08x};" for t in sorted(labels) if t in insns)
++            out.append("L_flat_dispatch:;")
++            out.append(f"    switch (flat_tgt & ~1u) {{ {cases} default: "
++                       "if ((flat_tgt & ~1u) == (entry_lr & ~1u)) return; flat_escape(c, flat_tgt, flat_from); return; }")
+         out.append("}")
+         self.stats["functions"] += 1
+         return "\n".join(out)
+@@ -619,6 +690,7 @@ def main():
+     ap.add_argument("--out", required=True)
+     ap.add_argument("--per-file", type=int, default=400)
+     ap.add_argument("--hle", help="file listing '<module> <addr> [name]' functions the runtime provides instead (as hle_<name>, or under the generated name)")
++    ap.add_argument("--code", help="file listing '<module> <addr> <size> <arm|thumb>' code the symbol map labels as data, recompiled as a function (e.g. ov016's video decoder, run in place: it was interpreted)")
+     ap.add_argument("--interpret", help="file listing '<module> <addr>' functions to run in the interpreter (code that changes at run time)")
+     ap.add_argument("--patch", help="file listing '<module> <addr> <new 32-bit ARM word>' instruction overrides (e.g. removing anti-piracy traps)")
+     ap.add_argument("--wrap", help="file listing '<module> <addr> [name]' functions recompiled as <cname>_orig: the runtime provides <cname> (or, named, wrap_<name>, which calls wrap_<name>_orig), around the game's own code")
+@@ -628,6 +700,17 @@ def main():
+     mods = load_modules(args.extract, args.config)
+     if args.patch:
+         apply_patches(mods, args.patch)
++    if args.code:
++        by_name = {m.name: m for m in mods}
++        for line in open(args.code):
++            line = line.split("#")[0].split()
++            if len(line) == 3 and line[2] == "label" and line[0] in by_name:
++                by_name[line[0]].labels.add(int(line[1], 16))
++            elif len(line) in (4, 5) and line[0] in by_name:
++                m, addr = by_name[line[0]], int(line[1], 16)
++                f = Func(m, f"func_{m.name}_{addr:08x}", addr, int(line[2], 16), line[3] == "thumb")
++                f.flat = len(line) == 5 and line[4] == "flat"
++                m.funcs[addr] = f
+     rc = Recompiler(mods)
+     if args.tags:
+         for line in open(args.tags):
+diff --git a/runtime/cpu.h b/runtime/cpu.h
+index 99c7e2e..35c9306 100644
+--- a/runtime/cpu.h
++++ b/runtime/cpu.h
+@@ -115,6 +115,7 @@ void     cpu_exception_return(Cpu* c, uint32_t addr);
+ /* Indirect control flow: find the recompiled function at `target`
+  * (bit 0 = Thumb) taking currently loaded overlays into account. */
+ void     dispatch_call(Cpu* c, uint32_t target, uint32_t from);
++void     flat_escape(Cpu* c, uint32_t target, uint32_t from);
+ int      overlay_is_loaded(int id);
+ 
+ /* ---- helpers --------------------------------------------------------- */
+diff --git a/runtime/dispatch.c b/runtime/dispatch.c
+index 06a278b..7f84281 100644
+--- a/runtime/dispatch.c
++++ b/runtime/dispatch.c
+@@ -305,8 +305,25 @@ const RecompFunc* dispatch_find(Core* k, uint32_t addr) {
+     return NULL;
+ }
+ 
++#ifdef __vita__
++/* v051 RECOMPILED VIDEO DECODER: ov016's movie decoder (0x02195f78, hand-written ARM the
++ * symbol map calls data) ran in the interpreter: 66 % of the game thread in the opening
++ * movie. It is now recompiled (code.txt, recomp/build.py "flat"); Off runs it the old way. */
++int g_vita_video_recomp = 1;
++unsigned g_vita_video_calls, g_vita_video_us;
++#include <psp2/kernel/processmgr.h>
++#endif
+ static void dispatch_any(Core* k, Cpu* c, uint32_t target, uint32_t from) {
+     const RecompFunc* f = dispatch_find(k, target);
++#ifdef __vita__
++    if (target == 0x02195F78u && k == &g_c9) {
++        uint64_t t0 = sceKernelGetProcessTimeWide();
++        if (f && g_vita_video_recomp) f->fn(c); else interp_call(k, target);
++        g_vita_video_us += (unsigned)(sceKernelGetProcessTimeWide() - t0);
++        ++g_vita_video_calls;
++        return;
++    }
++#endif
+     if (f) { f->fn(c); return; }
+     /* not recompiled: code built or decrypted at run time */
+     static uint32_t seen[2][64]; static int nseen[2];
+@@ -320,6 +337,13 @@ static void dispatch_any(Core* k, Cpu* c, uint32_t target, uint32_t from) {
+ }
+ 
+ void dispatch_call(Cpu* c, uint32_t target, uint32_t from) { dispatch_any(&g_c9, c, target, from); }
++/* v051: a flat function (recomp/build.py, code.txt: the video decoder) jumped somewhere that
++ * is neither one of its own labels nor its caller's return address: run it the old way. */
++unsigned g_flat_escapes;
++void flat_escape(Cpu* c, uint32_t target, uint32_t from) {
++    if (g_flat_escapes++ < 16) LOG_WARN("flat function: jump from %08x to %08x (lr %08x)\n", from, target, c->r[14]);
++    dispatch_any(&g_c9, c, target, from);
++}
+ void dispatch7_call(Cpu* c, uint32_t target, uint32_t from) { dispatch_any(&g_c7, c, target, from); }
+ void interp_stub(Cpu* c, uint32_t addr) { interp_call(core_of(c), addr); }
+ 
+diff --git a/tools/build-game.sh b/tools/build-game.sh
+index a877396..ff10fd2 100644
+--- a/tools/build-game.sh
++++ b/tools/build-game.sh
+@@ -46,7 +46,7 @@ if [ "$(cat build/obj/region.txt 2>/dev/null)" != "$REGION" ]; then
+     rm -rf build/recomp build/obj/gen
+     mkdir -p build/obj && echo "$REGION" > build/obj/region.txt
+ fi
+-$PY recomp/build.py --extract build/extract --config $CONFIG --out build/recomp --hle $CFG/hle.txt --interpret $CFG/interpret.txt --patch $CFG/patches.txt --tags $CFG/tags.txt --wrap $CFG/wrap.txt
++$PY recomp/build.py --extract build/extract --config $CONFIG --out build/recomp --hle $CFG/hle.txt --interpret $CFG/interpret.txt --patch $CFG/patches.txt --tags $CFG/tags.txt --wrap $CFG/wrap.txt --code code.txt
+ $PY recomp/arm7.py --extract build/extract --out build/recomp7 --hle hle7.txt
+ 
+ # The program's icon: the game's own (the one the DS menu shows), made from the
+diff --git a/vita/build.mk b/vita/build.mk
+index fe019df..a7fa208 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v050$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v051$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 65cd8d0..6e6f91f 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_gpu_timing;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_gpu_timing, g_vita_video_recomp;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -228,7 +228,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.50, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.51, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -264,9 +264,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -306,6 +306,7 @@ static void load_settings(void) {
+     g_vita_3d_statecache = statecache != 0;
+     g_vita_fast_texhash = fasthash != 0;
+     g_vita_log_async = logasync != 0;
++    g_vita_video_recomp = videorc != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -326,7 +327,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 50 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 51 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp);
+     fclose(file);
+ }
+ 
+@@ -516,7 +517,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_VIDEORC, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -567,6 +568,7 @@ static const char* item_name(int id) {
+     case M_FASTHASH: return "Fast texture check";
+     case M_LOGASYNC: return "Log written in background";
+     case M_GPUTIMING: return "GPU timing in log";
++    case M_VIDEORC: return "Recompiled video decoder";
+     case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+@@ -621,6 +623,7 @@ static const char* item_value(int id) {
+     case M_FASTHASH: return on_off(g_vita_fast_texhash);
+     case M_LOGASYNC: return on_off(g_vita_log_async);
+     case M_GPUTIMING: return on_off(g_vita_gpu_timing);
++    case M_VIDEORC: return on_off(g_vita_video_recomp);
+     case M_CSMALL: return g_vita_compose_small == 2 ? "3D size, max 384 lines" : g_vita_compose_small ? "3D size" : "Full display";
+     case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+@@ -675,6 +678,7 @@ static void item_change(int id, int left) {
+     case M_FASTHASH: g_vita_fast_texhash = !g_vita_fast_texhash; break;
+     case M_LOGASYNC: g_vita_log_async = !g_vita_log_async; break;
+     case M_GPUTIMING: g_vita_gpu_timing = !g_vita_gpu_timing; break;
++    case M_VIDEORC: g_vita_video_recomp = !g_vita_video_recomp; break;
+     case M_CSMALL: g_vita_compose_small = cycle(g_vita_compose_small, 3, left); break;
+     case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+@@ -943,6 +947,9 @@ void frontend_frame(void) {
+     }
+     g_vita_2d_lines = 0;
+     g_vita_2d_wait_us = 0;
++    if (start) { extern int g_vita_video_recomp; extern unsigned g_vita_video_calls, g_vita_video_us;
++        vita_log("v051 recompiled video decoder %d: %u calls, %u us (since the last report)\n", g_vita_video_recomp, g_vita_video_calls, g_vita_video_us);
++        g_vita_video_calls = g_vita_video_us = 0; }
+     if (start) vita_log("v050 log in the background %d: %u lines dropped (buffer full)\n", g_vita_log_async, log_dropped);
+     if (start)
+     {   vita_log("Frontend: audio %u us, presentation %u us, GPU 3D %d; v043 60 fps hold: %u sleeps, %u us (since the last report)\n",
