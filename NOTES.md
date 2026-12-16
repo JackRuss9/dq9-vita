@@ -675,6 +675,40 @@ Cambios:
 - **Siguiente:** con el perfil del juego ("Game profile (log)") en el campo, buscar las funciones ARM9
   más pesadas ahora que las esperas de geometría y GPU han desaparecido.
 
+### v039 — Resolution fija en el menú; perfil del juego con v038
+
+Cambio: "Resolution" pasa a ser la 5.ª opción fija (tras Screen layout, 16:9, Show FPS y Smooth 3D
+textures); el resto sigue en orden alfabético.
+
+Resultados del log de la v038, en el campo con "Game profile (log)":
+- **3D solo de fotogramas mostrados:** 200 de cada 300 listas no se construyen, 0 tarde. El "3D" del
+  hilo del juego baja de 2-3 ms a ~0.
+- **Fps:** 31-38; el juego sigue a ~0.55 de la velocidad de la DS (estiramiento de sonido ~1.8).
+- **Reparto de las muestras del hilo del juego:**
+
+  | Categoría | Peso |
+  |---|---|
+  | Código ARM9 | 50-60 % |
+  | Líneas | ~20 % |
+  | Frontend | 13-25 % |
+  | ARM7 | 5 % |
+
+- **Envío de geometría (~25 % del hilo del juego):**
+  - `ConfigureDMATransferAtomic+0x18` (10-12 %): lo que sigue a DisableIRQ es la escritura de los
+    registros DMA, o sea, el DMA rápido a la FIFO 3D, unas 7700 palabras por fotograma.
+  - `SubmitCommandToGeometryFifo` (6-9 %).
+  - `SendRawDataToGeometryFifo` y `RenderConfig::SubmitToFifo` (2-4 %).
+  - Cada palabra pasa por `gx_write`: decodificador en sombra más la cola al núcleo de geometría.
+    **Siguiente objetivo:** un camino por bloques.
+- **`SendGamecardBusCommand` / `ReadBlocksFromCartridge`:** 2-11 %, son las lecturas de cartucho.
+  Pesan sobre todo al cargar o cambiar de zona.
+- **`func_020c52f8`** (2-6 %) y **`func_ov017_021960b8+0x68`** (1-6 %): sin identificar.
+- **GPU (v038):**
+  - El 3D de un fotograma a 960×544 tarda 12-29 ms de GPU.
+  - El `glFinish` de la composición ancha da 120-260 ms, también en el título sin 3D, frente a
+    1.5 ms en 4:3 con caché. Hay algo muy caro o una sincronización mala en la composición ancha
+    directa; queda por investigar.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

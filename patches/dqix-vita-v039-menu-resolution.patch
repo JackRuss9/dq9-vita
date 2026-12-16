@@ -1,0 +1,49 @@
+diff --git a/vita/build.mk b/vita/build.mk
+index 4dddf76..ae70685 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v038$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v039$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 8c99e15..c19a241 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -162,7 +162,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.38, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.39, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -431,8 +431,8 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ /* v034 MENU: in English, a list that scrolls. The first four stay first; every other
+  * option (and any added later) is listed in alphabetical order. */
+ enum {
+-    M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH,                       /* fixed at the top */
+-    M_RES, M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
++    M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
++    M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+     M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_RENDERER, M_COUNT
+ };
+@@ -556,9 +556,9 @@ static void item_change(int id, int left) {
+ static int item_cmp(const void* a, const void* b) { return strcmp(item_name(*(const int*)a), item_name(*(const int*)b)); }
+ static unsigned menu_order(int* order) {
+     unsigned n = 0;
+-    for (int id = M_LAYOUT; id <= M_SMOOTH; ++id) order[n++] = id;
++    for (int id = M_LAYOUT; id <= M_RES; ++id) order[n++] = id;      /* v039: Resolution fixed 5th */
+     unsigned first = n;
+-    for (int id = M_SMOOTH + 1; id < M_COUNT; ++id)
++    for (int id = M_RES + 1; id < M_COUNT; ++id)
+         if (id != M_RENDERER || gpu_ready) order[n++] = id;
+     qsort(order + first, n - first, sizeof *order, item_cmp);
+     return n;
