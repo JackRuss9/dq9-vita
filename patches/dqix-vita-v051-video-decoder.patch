@@ -303,6 +303,18 @@ index fe019df..a7fa208 100644
  RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
    runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
    runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/build.sh b/vita/build.sh
+index 60a838e..c816230 100644
+--- a/vita/build.sh
++++ b/vita/build.sh
+@@ -13,6 +13,6 @@ python3 tools/extract_rom.py "$rom" build/extract
+ python3 tools/region.py "$rom" build/extract build/region
+ python3 recomp/build.py --extract build/extract --config build/region/arm9 \
+     --out build/recomp --hle build/region/hle.txt --interpret build/region/interpret.txt \
+-    --patch build/region/patches.txt --tags build/region/tags.txt --wrap build/region/wrap.txt
++    --patch build/region/patches.txt --tags build/region/tags.txt --wrap build/region/wrap.txt --code code.txt
+ python3 recomp/arm7.py --extract build/extract --out build/recomp7 --hle hle7.txt
+ make -f vita/build.mk -j"${JOBS:-6}"
 diff --git a/vita/frontend.c b/vita/frontend.c
 index 65cd8d0..6e6f91f 100644
 --- a/vita/frontend.c
