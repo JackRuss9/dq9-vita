@@ -1,0 +1,397 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 1fcfcea..02c7ff9 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -2522,6 +2522,29 @@ void gpu3d_decode_texture(u32 ti, u32 pl, uint8_t* rgba) {
+ 
+ /* Hash of everything a texture is made from: its texels, the 4x4 format's
+  * index data, and its palette (with the current VRAM slot mapping). */
++/* v049 FAST TEXTURE HASH: the GPU renderer checks every texture it uses once per 3D frame;
++ * the 64-bit multiply per 8 bytes cost ~130 us a texture on the Vita (7828 checks, 1.04 s of
++ * the render thread in a v048 report, ~7 ms per 3D frame). Now 4 lanes of 32 bits with NEON,
++ * 16 bytes per step (same purpose: notice any change of the texels or palette). */
++#ifdef __vita__
++#include <arm_neon.h>
++int g_vita_fast_texhash = 1;
++static u64 fast_block(u64 h, const uint8_t* q, u32 span) {
++    uint32x4_t acc = vdupq_n_u32((u32)h ^ 0x9E3779B9u);
++    acc = vsetq_lane_u32((u32)(h >> 32), acc, 1);
++    const uint32x4_t k = vdupq_n_u32(0x85EBCA6Bu);
++    u32 i = 0;
++    for (; i + 16 <= span; i += 16) {
++        uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(q + i));
++        acc = vmulq_u32(veorq_u32(acc, v), k);
++        acc = veorq_u32(acc, vshrq_n_u32(acc, 15));
++    }
++    u32 l[4]; vst1q_u32(l, acc);
++    h = ((u64)(l[0] ^ l[2]) << 32 | (l[1] ^ l[3])) * 0x9E3779B97F4A7C15ull;
++    for (; i < span; i++) h = (h ^ q[i]) * 0x100000001B3ull;
++    return h ^ span;
++}
++#endif
+ static u64 hash_range(u64 h, u32 addr, u32 len, int pal) {
+     while (len) {
+         uint8_t* base = pal ? g_texpal_slot[(addr >> 14) < 6 ? addr >> 14 : 0] : g_tex_slot[(addr >> 17) & 3];
+@@ -2531,6 +2554,9 @@ static u64 hash_range(u64 h, u32 addr, u32 len, int pal) {
+         if (base) {
+             const uint8_t* q = base + (pal ? (addr & 0x3FFF) : (addr & 0x1FFFF));
+             u32 i = 0;
++#ifdef __vita__
++            if (g_vita_fast_texhash) { h = fast_block(h, q, span); i = span; }
++#endif
+             for (; i + 8 <= span; i += 8) { u64 v; memcpy(&v, q + i, 8); h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+             for (; i < span; i++) h = (h ^ q[i]) * 0x100000001B3ull;
+         }
+diff --git a/vita/build.mk b/vita/build.mk
+index 27688bc..3441242 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v048$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v049$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index c477b40..10d80ce 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -184,7 +184,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.48, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.49, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -220,9 +220,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -260,6 +260,7 @@ static void load_settings(void) {
+     g_vita_compose_2pass = twopass != 0;
+     g_vita_rt_double = rtdouble != 0;
+     g_vita_3d_statecache = statecache != 0;
++    g_vita_fast_texhash = fasthash != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -280,7 +281,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 48 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 49 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash);
+     fclose(file);
+ }
+ 
+@@ -470,7 +471,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -518,6 +519,7 @@ static const char* item_name(int id) {
+     case M_TWOPASS: return "Two-pass composition";
+     case M_RTDOUBLE: return "Two 3D targets";
+     case M_STATECACHE: return "3D state cache";
++    case M_FASTHASH: return "Fast texture check";
+     case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+@@ -569,6 +571,7 @@ static const char* item_value(int id) {
+     case M_TWOPASS: return on_off(g_vita_compose_2pass);
+     case M_RTDOUBLE: return on_off(g_vita_rt_double);
+     case M_STATECACHE: return on_off(g_vita_3d_statecache);
++    case M_FASTHASH: return on_off(g_vita_fast_texhash);
+     case M_CSMALL: return g_vita_compose_small == 2 ? "3D size, max 384 lines" : g_vita_compose_small ? "3D size" : "Full display";
+     case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+@@ -620,6 +623,7 @@ static void item_change(int id, int left) {
+     case M_TWOPASS: g_vita_compose_2pass = !g_vita_compose_2pass; break;
+     case M_RTDOUBLE: g_vita_rt_double = !g_vita_rt_double; break;
+     case M_STATECACHE: g_vita_3d_statecache = !g_vita_3d_statecache; break;
++    case M_FASTHASH: g_vita_fast_texhash = !g_vita_fast_texhash; break;
+     case M_CSMALL: g_vita_compose_small = cycle(g_vita_compose_small, 3, left); break;
+     case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+diff --git a/vita/gpu.c b/vita/gpu.c
+index 95577de..b1227c2 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -89,6 +89,7 @@ static Texture textures[TEX_SLOTS];
+ /* v048 3D STATE CACHE: GL state set again only when it changes between batches (texture,
+  * its filter and wrap, the options uniform, depth mask/function, stencil). */
+ int g_vita_3d_statecache = 1;
++extern int g_vita_fast_texhash;
+ unsigned g_vita_3d_batches, g_vita_3d_state_skipped, g_vita_3d_draw_us, g_vita_3d_hash_us, g_vita_3d_hashed, g_vita_3d_decodes;
+ static int sc_valid, sc_mask, sc_ofs, sc_sten;
+ static GLuint sc_tex;
+@@ -400,46 +401,76 @@ static void upload(GLuint id, int w, int h, GLenum fmt, const void* data) {
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, data);
+ }
+ 
+-static int render_target(int w, int h) {
+-    if (rt_valid && rt_w == w && rt_h == h) return 1;
++/* v049 3D TARGETS KEPT PER SIZE: v048 crashed (heap corruption in vitaGL's allocation of a
++ * depth buffer) while the scene flipped between 728x544 (4:3) and 960x544 (16:9): each flip
++ * deleted and made again two colour textures, two framebuffers and their depth buffers, and
++ * vitaGL frees them only 4 frames later, so its memory pools ran out and it fell back to the
++ * C heap. The targets of the last two sizes are now kept and reused. */
++typedef struct { int w, h, stencil, ok; GLuint tex[2], fbo[2]; } RtSet;
++static RtSet rt_sets[2];
++static int rt_set_cur = -1;
++unsigned g_vita_rt_made, g_vita_rt_reused;
++static void rt_set_free(RtSet* r) {
+     for (int i = 0; i < 2; ++i) {
+-        if (fbo_pair[i]) glDeleteFramebuffers(1, &fbo_pair[i]);
+-        if (rt_pair[i]) glDeleteTextures(1, &rt_pair[i]);
+-        fbo_pair[i] = rt_pair[i] = 0;
++        if (r->fbo[i]) glDeleteFramebuffers(1, &r->fbo[i]);
++        if (r->tex[i]) glDeleteTextures(1, &r->tex[i]);
+     }
+-    fbo = rt = 0;
+-    if (depth) glDeleteRenderbuffers(1, &depth);
+-    rt = make_texture(w, h, GL_RGBA, NULL);
+-    glGenFramebuffers(1, &fbo);
+-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt, 0);
+-    glGenRenderbuffers(1, &depth);
+-    glBindRenderbuffer(GL_RENDERBUFFER, depth);
+-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
++    *r = (RtSet){0};
++}
++static int rt_attach(GLuint f, GLuint t, int stencil) {
++    glBindFramebuffer(GL_FRAMEBUFFER, f);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+-    rt_stencil = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+-    if (!rt_stencil) {
+-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+-    }
+-    rt_valid = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+-    rt_pair[0] = rt; fbo_pair[0] = fbo; rt_cur = 0;
+-    if (rt_valid) {                       /* v048: the second target, on the same depth buffer */
+-        GLuint t2 = make_texture(w, h, GL_RGBA, NULL), f2;
+-        glGenFramebuffers(1, &f2);
+-        glBindFramebuffer(GL_FRAMEBUFFER, f2);
+-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t2, 0);
+-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+-        if (rt_stencil) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) { rt_pair[1] = t2; fbo_pair[1] = f2; }
+-        else { glDeleteFramebuffers(1, &f2); glDeleteTextures(1, &t2); }
++    if (stencil) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
++    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++}
++static int render_target(int w, int h) {
++    if (rt_valid && rt_w == w && rt_h == h) return 1;
++    int k = -1;
++    for (int i = 0; i < 2; ++i) if (rt_sets[i].ok && rt_sets[i].w == w && rt_sets[i].h == h) k = i;
++    if (k >= 0) {
++        ++g_vita_rt_reused;
++    } else {
++        k = rt_set_cur == 0 ? 1 : 0;      /* the set not in use now (an older size) */
++        RtSet* r = &rt_sets[k];
++        rt_set_free(r);
++        if (!depth) {
++            glGenRenderbuffers(1, &depth);
++            glBindRenderbuffer(GL_RENDERBUFFER, depth);
++            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
++        }
++        r->tex[0] = make_texture(w, h, GL_RGBA, NULL);
++        glGenFramebuffers(1, &r->fbo[0]);
++        r->stencil = rt_attach(r->fbo[0], r->tex[0], 1);
++        if (!r->stencil) {
++            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
++            r->ok = rt_attach(r->fbo[0], r->tex[0], 0);
++        } else r->ok = 1;
++        if (r->ok && g_vita_rt_double) {
++            r->tex[1] = make_texture(w, h, GL_RGBA, NULL);
++            glGenFramebuffers(1, &r->fbo[1]);
++            if (!rt_attach(r->fbo[1], r->tex[1], r->stencil)) {
++                glDeleteFramebuffers(1, &r->fbo[1]); glDeleteTextures(1, &r->tex[1]);
++                r->fbo[1] = r->tex[1] = 0;
++            }
++        }
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        r->w = w; r->h = h;
++        ++g_vita_rt_made;
++        vita_log("GPU target %dx%d: %s, stencil %d, second target %d (set %d); vitaGL free: VRAM %u KB, RAM %u KB\n",
++                 w, h, r->ok ? "OK" : "failed", r->stencil, r->tex[1] != 0, k,
++                 (unsigned)(vglMemFree(VGL_MEM_VRAM) / 1024), (unsigned)(vglMemFree(VGL_MEM_RAM) / 1024));
++        if (!r->ok) { rt_set_free(r); return rt_valid = 0; }
+     }
+-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    RtSet* r = &rt_sets[k];
++    rt_set_cur = k;
++    rt_pair[0] = r->tex[0]; fbo_pair[0] = r->fbo[0];
++    rt_pair[1] = r->tex[1]; fbo_pair[1] = r->fbo[1];
++    rt_cur = 0; rt = rt_pair[0]; fbo = fbo_pair[0];
++    rt_stencil = r->stencil;
++    rt_valid = 1;
+     rt_w = w; rt_h = h;
+-    vita_log("GPU target %dx%d: %s, stencil %d, second target %d\n", w, h, rt_valid ? "OK" : "failed", rt_stencil, rt_pair[1] != 0);
+-    return rt_valid;
++    return 1;
+ }
+ 
+ int vita_gpu_init(void) {
+@@ -453,8 +484,9 @@ int vita_gpu_init(void) {
+     sceIoMkdir(DQ9_DATA "shader_cache", 0777);
+     vglSetShaderCachePath(DQ9_DATA "shader_cache");
+     vglSetupRuntimeShaderCompiler(SHARK_OPT_FAST, GL_TRUE, GL_FALSE, GL_FALSE);
++    /* (v049: 64 MB of video memory instead of 32: v048 ran out of it) */
+     int lowered = vglInitWithCustomSizes(0, DISPLAY_W, DISPLAY_H, 16 * 1024 * 1024,
+-                                        32 * 1024 * 1024, 0, 0, SCE_GXM_MULTISAMPLE_NONE);
++                                        64 * 1024 * 1024, 0, 0, SCE_GXM_MULTISAMPLE_NONE);
+     if (lowered) vita_log("VitaGL reported a smaller display mode\n");
+     vglWaitVblankStart(GL_TRUE);
+ 
+@@ -1104,25 +1136,36 @@ typedef struct {
+ 
+ int g_vita_compose_2pass = 1;
+ unsigned g_vita_p1_runs, g_vita_p1_reused, g_vita_p2_draws;
+-static GLuint p1_tex[2][2], p1_fbo[2][2];
+-static int p1_w[2], p1_ok[2], p1_valid[2], p1_key[2];
++/* (v049: two sets per screen, one per width, kept: 256 for 4:3 and 338 for 16:9) */
++static GLuint p1_slot_tex[2][2][2], p1_slot_fbo[2][2][2];
++static int p1_slot_w[2][2], p1_slot_ok[2][2], p1_slot_valid[2][2], p1_slot_key[2][2], p1_slot_cur[2];
++
++static GLuint p1_cur_tex[2][2];
+ static int p1_target(int e, int w) {
+-    if (p1_ok[e] && p1_w[e] == w) return 1;
+-    p1_valid[e] = 0;
+-    p1_ok[e] = 1;
+-    for (int k = 0; k < 2; ++k) {
+-        if (p1_fbo[e][k]) glDeleteFramebuffers(1, &p1_fbo[e][k]);
+-        if (p1_tex[e][k]) glDeleteTextures(1, &p1_tex[e][k]);
+-        p1_tex[e][k] = make_texture(w, DS_H, GL_RGBA, NULL);
+-        glGenFramebuffers(1, &p1_fbo[e][k]);
+-        glBindFramebuffer(GL_FRAMEBUFFER, p1_fbo[e][k]);
+-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p1_tex[e][k], 0);
+-        p1_ok[e] &= glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    int k = -1;
++    for (int i = 0; i < 2; ++i) if (p1_slot_ok[e][i] && p1_slot_w[e][i] == w) k = i;
++    if (k < 0) {
++        k = p1_slot_cur[e] == 0 ? 1 : 0;
++        p1_slot_valid[e][k] = 0;
++        p1_slot_ok[e][k] = 1;
++        for (int j = 0; j < 2; ++j) {
++            if (p1_slot_fbo[e][k][j]) glDeleteFramebuffers(1, &p1_slot_fbo[e][k][j]);
++            if (p1_slot_tex[e][k][j]) glDeleteTextures(1, &p1_slot_tex[e][k][j]);
++            p1_slot_tex[e][k][j] = make_texture(w, DS_H, GL_RGBA, NULL);
++            glGenFramebuffers(1, &p1_slot_fbo[e][k][j]);
++            glBindFramebuffer(GL_FRAMEBUFFER, p1_slot_fbo[e][k][j]);
++            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p1_slot_tex[e][k][j], 0);
++            p1_slot_ok[e][k] &= glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++        }
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        p1_slot_w[e][k] = w;
++        vita_log("v048 pass 1 textures %d: %dx%d %s (slot %d)\n", e, w, DS_H, p1_slot_ok[e][k] ? "OK" : "failed", k);
++        if (!p1_slot_ok[e][k]) return 0;
+     }
+-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+-    p1_w[e] = w;
+-    vita_log("v048 pass 1 textures %d: %dx%d %s\n", e, w, DS_H, p1_ok[e] ? "OK" : "failed");
+-    return p1_ok[e];
++    p1_slot_cur[e] = k;
++    p1_cur_tex[e][0] = p1_slot_tex[e][k][0]; p1_cur_tex[e][1] = p1_slot_tex[e][k][1];
++
++    return 1;
+ }
+ static void view_uniform(GLint loc, int wide) {
+     float w3 = (float)(DS_W + 2 * rt_side);
+@@ -1260,19 +1303,20 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+         if (draws[i].texture && draws[i].direct && g_vita_compose_2pass && prog_p1 && prog_p2) {
+             int W = draws[i].wide ? DS_W + 2 * rt_side : DS_W;
+             if (p1_target(e, W)) {
+-                int key = W * 2 + draws[i].wide;
+-                if (!p1_valid[e] || draws[i].changed || p1_key[e] != key) {
++                int key = W * 2 + draws[i].wide, sl = p1_slot_cur[e];
++                if (draws[i].changed) p1_slot_valid[e][0] = p1_slot_valid[e][1] = 0;
++                if (!p1_slot_valid[e][sl] || p1_slot_key[e][sl] != key) {
+                     glUseProgram(prog_p1);
+                     bind_texture(1, layers[e]);
+                     bind_texture(2, line_regs[e]);
+                     view_uniform(p1_view, draws[i].wide);
+                     for (int k = 0; k < 2; ++k) {
+-                        glBindFramebuffer(GL_FRAMEBUFFER, p1_fbo[e][k]);
++                        glBindFramebuffer(GL_FRAMEBUFFER, p1_slot_fbo[e][sl][k]);
+                         glViewport(0, 0, W, DS_H);
+                         glUniform1f(p1_seg, (float)k);
+                         quad_clip(draws[i].texture, -1, -1, 1, 1);
+                     }
+-                    p1_valid[e] = 1; p1_key[e] = key;
++                    p1_slot_valid[e][sl] = 1; p1_slot_key[e][sl] = key;
+                     ++g_vita_p1_runs;
+                 } else ++g_vita_p1_reused;
+                 draws[i].pass2 = 1;
+@@ -1280,7 +1324,7 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+                 continue;
+             }
+         }
+-        if (draws[i].texture) p1_valid[e] = 0;
++        if (draws[i].texture) p1_slot_valid[e][0] = p1_slot_valid[e][1] = 0;
+         if (!draws[i].texture || !draws[i].direct || !g_vita_compose_small) continue;
+         int fw = DS_W + 2 * rt_side;
+         int cw = draws[i].wide ? rt_w : rt_w * DS_W / fw, ch = rt_h;
+@@ -1307,12 +1351,12 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+         if (draws[i].pass2) {                 /* v048 pass 2 */
+             int e = i != a;
+             glUseProgram(prog_p2);
+-            bind_texture(1, p1_tex[e][1]);
++            bind_texture(1, p1_cur_tex[e][1]);
+             bind_texture(2, line_regs[e]);
+             bind_texture(3, rt);
+             glUniform1f(p2_premultiplied, (float)premultiplied);
+             view_uniform(p2_view, draws[i].wide);
+-            quad(p1_tex[e][0], shown[i]);
++            quad(p1_cur_tex[e][0], shown[i]);
+             continue;
+         }
+         if (draws[i].direct) bind_compositor(i != a, draws[i].wide);
+@@ -1398,11 +1442,13 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+                  g_vita_compose_small, g_vita_compose_small_n, g_vita_compose_small_w, g_vita_compose_small_h,
+                  g_vita_gpu_queue_us, g_vita_gpu_mix_us);
+         g_vita_compose_small_n = 0;
+-        vita_log("v048 two-pass composition %d: pass 1 ran %u times, reused %u, pass 2 pictures %u; two 3D targets %d: %u flips (since the last report)\n",
+-                 g_vita_compose_2pass, g_vita_p1_runs, g_vita_p1_reused, g_vita_p2_draws, g_vita_rt_double, g_vita_rt_flips);
++        vita_log("v048 two-pass composition %d: pass 1 ran %u times, reused %u, pass 2 pictures %u; two 3D targets %d: %u flips; v049 3D targets made %u, reused %u; vitaGL free VRAM %u KB, RAM %u KB (since the last report)\n",
++                 g_vita_compose_2pass, g_vita_p1_runs, g_vita_p1_reused, g_vita_p2_draws, g_vita_rt_double, g_vita_rt_flips,
++                 g_vita_rt_made, g_vita_rt_reused, (unsigned)(vglMemFree(VGL_MEM_VRAM) / 1024), (unsigned)(vglMemFree(VGL_MEM_RAM) / 1024));
++        g_vita_rt_made = g_vita_rt_reused = 0;
+         g_vita_p1_runs = g_vita_p1_reused = g_vita_p2_draws = g_vita_rt_flips = 0;
+-        vita_log("v048 3D state cache %d: %u batches, %u state changes skipped, draw calls %u us; textures hashed %u in %u us, decoded %u (since the last report)\n",
+-                 g_vita_3d_statecache, g_vita_3d_batches, g_vita_3d_state_skipped, g_vita_3d_draw_us, g_vita_3d_hashed, g_vita_3d_hash_us, g_vita_3d_decodes);
++        vita_log("v048 3D state cache %d (v049 fast texture check %d): %u batches, %u state changes skipped, draw calls %u us; textures hashed %u in %u us, decoded %u (since the last report)\n",
++                 g_vita_3d_statecache, g_vita_fast_texhash, g_vita_3d_batches, g_vita_3d_state_skipped, g_vita_3d_draw_us, g_vita_3d_hashed, g_vita_3d_hash_us, g_vita_3d_decodes);
+         g_vita_3d_batches = g_vita_3d_state_skipped = g_vita_3d_draw_us = g_vita_3d_hashed = g_vita_3d_hash_us = g_vita_3d_decodes = 0;
+         vita_log("v036 screen swap on core 1 %d: %u swaps there, %u us waiting for VSync there; game thread waited %u us for the GL lock (since the last report)\n",
+                  g_vita_swap_async, g_vita_swaps, g_vita_swap_us, g_vita_present_wait_us);

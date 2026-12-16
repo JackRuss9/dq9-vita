@@ -974,6 +974,25 @@ El hilo de render tarda ~30 ms "enviando" cada 3D, la mayor parte esperando a la
 - Logs: "v048 two-pass composition", "v048 3D state cache", "v048 two-pass composition
   shaders" (al arrancar), "GPU target ... second target".
 
+## v049: arreglo del crash de v048, hash de texturas rápido
+
+v048 funcionó (shaders OK; en el campo a 960x544 Full display: 146 imágenes mostradas de 150,
+4 descartadas, espera de swap 164 ms por informe frente a ~4,8 s antes) pero crasheó:
+dq9_r3d, data abort en `_malloc_r` desde `init_depth_stencil_buffer` de vitaGL (heap corrupto)
+justo cuando la escena alternaba 728x544 <-> 960x544 (4:3 plano / 16:9). Cada cambio borraba
+y creaba 2 texturas de color, 2 framebuffers y sus depth buffers (más las texturas de la pasada
+1); vitaGL los libera 4 swaps después, el pool de VRAM (32 MB) se agotaba y vitaGL caía al heap
+de C.
+
+- Destinos 3D guardados por tamaño (los dos últimos tamaños) y texturas de la pasada 1 por
+  ancho (256 y 338): cambiar 4:3 <-> 16:9 ya no crea ni borra nada. Log "v049 3D targets made /
+  reused" y memoria libre de vitaGL (VRAM/RAM) en cada informe y al crear un destino.
+- Pool de VRAM de vitaGL 32 -> 64 MB.
+- "Fast texture check" (On): el hash de texturas (usado una vez por textura y cuadro 3D) pasa a
+  NEON, 4 carriles de 32 bits, 16 bytes por paso. En v048: 7828 hashes = 1,04 s del hilo 3D por
+  informe (~7 ms por cuadro 3D).
+- Otros datos v048: ~135 lotes por cuadro 3D, glDrawArrays ~4,6 ms por cuadro 3D.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
