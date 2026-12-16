@@ -618,6 +618,35 @@ Cambios:
 - **Log:** `v036 flat scenes ...` y `v036 screen swap on core 1 ...`.
 - **Ajustes:** versión 36, 35 campos.
 
+### v037 — solo el 3D de los fotogramas mostrados; laterales 16:9 solo con 3D
+
+Resultados del log de la v036:
+- **Fondo texturizado a pantalla completa:** el campo también tiene uno. Con la regla de la v036, la
+  imagen pasaba de 16:9 a 4:3 durante el juego. Ahora esa regla **solo se cuenta**.
+- **Pantalla de elegir partida:** no dibuja ningún polígono 3D (fotogramas anchos con `render_n` = 0;
+  el contador plano no los ve). Las franjas eran del shader:
+  - En los laterales, con el 3D transparente, se tomaba BG0 y las capas 2D de la columna 1/254, y se
+    estiraban.
+  - Ahora en los laterales solo cuenta un píxel 3D real (y el fondo de color debajo). Si no hay
+    píxel 3D, se ve negro (con el brillo maestro).
+- **Swap en el núcleo 1:**
+  - En 16:9 cada swap espera ~29 ms (en 4:3 casi nada). La GPU va atrasada porque dibuja el 3D de
+    los ~30 fotogramas por segundo y solo se muestran ~10.
+  - Además, el juego esperaba al hilo (60-85 veces / 1,5-3 s cada 300 fotogramas), porque el hilo
+    estaba atascado en el swap.
+
+Cambios:
+- **3D ONLY FOR SHOWN FRAMES** (opción, On por defecto):
+  - Hay tres búferes de trabajo. El trabajo más nuevo sustituye al pendiente que aún no empezó
+    ("replaced"), así que el juego ya no espera nunca al publicar.
+  - Un trabajo solo se dibuja enseguida si el fotograma siguiente se va a mostrar, según el contador
+    del salto de fotogramas (`vita_frame_next_drawn`). El 3D de la línea 215 del fotograma N se
+    presenta en la línea 192 del N+1.
+  - La presentación dibuja primero el pendiente si no estaba hecho ("drawn at the presentation").
+- **Flat scenes:** solo "sin perspectiva" pasa a 4:3. El fondo texturizado se cuenta como "kept wide".
+- **Log:** `v037 3D render thread ...` y `v037 flat scenes ...`.
+- **Ajustes:** versión 37, 36 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

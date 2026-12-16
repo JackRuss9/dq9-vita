@@ -1,0 +1,346 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 98eb062..a73ac8f 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -2217,8 +2217,12 @@ static void gl_frame(void) {
+                 }
+                 if ((s64)(hi - lo) * 64 > (s64)(hi < 0 ? -hi : hi)) ++persp;
+             }
+-            int why = w_render_texstretch & 2 ? 2 : !persp ? 1 : 0;
+-            if (why) { wside = 0; ++g_vita_flat_frames; ++g_vita_flat_why[why]; }
++            /* (v037: the textured-backdrop reason is only counted: the field has one too, and
++             * v036 flipped it to 4:3 and back) */
++            int why = !persp ? 1 : 0;
++            if (!why && (w_render_texstretch & 2)) { ++g_vita_flat_why[2]; why = -1; }
++            if (why > 0) { wside = 0; ++g_vita_flat_frames; ++g_vita_flat_why[why]; }
++            else if (why < 0) {}
+             else if (w_render_texstretch & 1) ++g_vita_flat_why[3];
+             else ++g_vita_flat_why[0];
+         }
+diff --git a/vita/build.mk b/vita/build.mk
+index af07683..934de49 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v036$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v037$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index b43c0ba..a81cca0 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -109,6 +109,11 @@ int vita_frame_should_draw(int must) {
+     if (draw) ++drawn_frames;
+     return draw;
+ }
++/* v037: will the next frame be drawn? (vita/gpu.c draws only that 3D) */
++int vita_frame_next_drawn(void) {
++    unsigned level = skip_mode == 0 ? auto_level : skip_mode - 1;
++    return since_draw >= level;
++}
+ extern int g_vita_engine_a_on_top, g_vita_lcd_on;
+ enum { MENU_W = 720, MENU_H = 544, FPS_W = 140, FPS_H = 28 };
+ static uint32_t menu_pixels[MENU_W * MENU_H], fps_pixels[FPS_W * FPS_H];
+@@ -157,7 +162,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.36, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.37, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -193,9 +198,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -220,6 +225,7 @@ static void load_settings(void) {
+     g_vita_corner_ui = corner != 0;
+     g_vita_render_async = rasync != 0;
+     g_vita_swap_async = sasync != 0;
++    g_vita_render_lazy = lazy3d != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -240,7 +246,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 36 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 37 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy);
+     fclose(file);
+ }
+ 
+@@ -428,7 +434,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH,                       /* fixed at the top */
+     M_RES, M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -464,6 +470,7 @@ static const char* item_name(int id) {
+     case M_CORNER: return "Corner buttons to the edges (16:9)";
+     case M_RASYNC: return "3D rendering on core 1";
+     case M_SWAP: return "Screen swap on core 1";
++    case M_LAZY3D: return "3D only for shown frames";
+     case M_RENDERER: return "3D renderer";
+     }
+     return "";
+@@ -503,6 +510,7 @@ static const char* item_value(int id) {
+     case M_CORNER: return on_off(g_vita_corner_ui);
+     case M_RASYNC: return on_off(g_vita_render_async);
+     case M_SWAP: return on_off(g_vita_swap_async);
++    case M_LAZY3D: return on_off(g_vita_render_lazy);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+     }
+     return "";
+@@ -541,6 +549,7 @@ static void item_change(int id, int left) {
+     case M_CORNER: g_vita_corner_ui = !g_vita_corner_ui; break;
+     case M_RASYNC: g_vita_render_async = !g_vita_render_async; break;
+     case M_SWAP: g_vita_swap_async = !g_vita_swap_async; break;
++    case M_LAZY3D: g_vita_render_lazy = !g_vita_render_lazy; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+     }
+ }
+diff --git a/vita/gpu.c b/vita/gpu.c
+index 9eb5137..b2a75d5 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -144,6 +144,7 @@ static const char fragment_mix[] =
+     " float t = 0, u = -1, r2d = 0;"
+     " if (flag(mask.r, 1) > 0.5) {"
+     "   float4 bg0 = layer_at(uv, 0);"
++    "   if (side > 0.5) bg0.a = 0;"
+     "   if (base.a > 1.5) {"
+     "     float scroll = values.a + flag(modes.b, 128) * 256 - 256;"
+     "     float2 uv3 = float2((dsx + scroll + u_view.w) / u_view.z, uv.y);"
+@@ -158,15 +159,17 @@ static const char fragment_mix[] =
+     "   place(bg0, ranks.r, top, under, t, u);"
+     " }"
+     " if (flag(mask.r, 2) > 0.5) {"
+-    "   float4 p = layer_at(uv, 1); p.a *= 2; if (p.a > 0.5) r2d = max(r2d, ranks.g); place(p, ranks.g, top, under, t, u); }"
++    "   float4 p = layer_at(uv, 1); p.a *= 2; if (p.a > 0.5) r2d = max(r2d, ranks.g); if (side < 0.5) place(p, ranks.g, top, under, t, u); }"
+     " if (flag(mask.r, 4) > 0.5) {"
+-    "   float4 p = layer_at(uv, 2); p.a *= 4; if (p.a > 0.5) r2d = max(r2d, ranks.b); place(p, ranks.b, top, under, t, u); }"
++    "   float4 p = layer_at(uv, 2); p.a *= 4; if (p.a > 0.5) r2d = max(r2d, ranks.b); if (side < 0.5) place(p, ranks.b, top, under, t, u); }"
+     " if (flag(mask.r, 8) > 0.5) {"
+-    "   float4 p = layer_at(uv, 3); p.a *= 8; if (p.a > 0.5) r2d = max(r2d, ranks.a); place(p, ranks.a, top, under, t, u); }"
+-    " if (flag(mask.r, 16) > 0.5) { float4 p = layer_at(uv, 4); if (p.a > 0.5) r2d = max(r2d, mask.g); place(p, mask.g, top, under, t, u); }"
++    "   float4 p = layer_at(uv, 3); p.a *= 8; if (p.a > 0.5) r2d = max(r2d, ranks.a); if (side < 0.5) place(p, ranks.a, top, under, t, u); }"
++    " if (flag(mask.r, 16) > 0.5) { float4 p = layer_at(uv, 4); if (p.a > 0.5) r2d = max(r2d, mask.g); if (side < 0.5) place(p, mask.g, top, under, t, u); }"
+     /* beyond the DS's picture there are no 2D layers: the 3D shows there on lines where
+      * the edge of the DS's picture shows it (with that column's effects); elsewhere black */
+-    " if (side > 0.5 && !(base.a > 1.5 && flag(mask.r, 1) > 0.5 && ranks.r > r2d))"
++    /* v037: ...and only a 3D pixel: the 2D layers are never stretched out from the edge column
++     * (the adventure log draws no 3D: its 2D edge streaked across the sides) */
++    " if (side > 0.5 && (!(base.a > 1.5 && flag(mask.r, 1) > 0.5 && ranks.r > r2d) || top.a < 64))"
+     "   return float4(bright_only(modes), 1);"
+     " float second = under.a > 0.5 ? flag(modes.g, layer_type(under.a)) : 0;"
+     " float effect = fmod(modes.b, 128);"
+@@ -610,14 +613,21 @@ static void render_impl(const Frame3D* frame) {
+  * presentation) holds gl_lock; the next frame waits for the one before it to be done. */
+ int g_vita_render_async = 1;
+ unsigned g_vita_render_jobs, g_vita_render_waits, g_vita_render_wait_us, g_vita_render_us;
+-static SceUID job_sema = -1, render_thread = -1;
+-static Poly job_polys[MAX_POLY];
+-static const Poly* job_order[MAX_POLY];
+-static Frame3D job_frame;
+-static Latch job_latch;
+-static volatile int job_pending, job_busy;
++/* v037 ONLY THE 3D OF SHOWN FRAMES: with frame skip at "1 in 3" the GPU drew the 3D of every
++ * frame, 2 in 3 for nothing, and in 16:9 each swap then waited ~29 ms for it (v036 log).
++ * Jobs now go to three buffers, the newest replacing one not yet started ("dropped"); a job
++ * is drawn at once only if the next frame will be shown (the frame skip's own count), and a
++ * presentation draws the newest one first if it is still waiting ("forced"). */
++int g_vita_render_lazy = 1;
++unsigned g_vita_render_dropped, g_vita_render_forced;
++typedef struct { Poly polys[MAX_POLY]; const Poly* order[MAX_POLY]; Frame3D frame; Latch latch; } JobBuf;
++static JobBuf jobs[3];
++static volatile int job_pend = -1, job_run = -1, job_pend_show;
++static SceUID job_sema = -1, job_lock = -1, render_thread = -1;
+ static void gl_enter(void) { if (gl_lock >= 0) sceKernelWaitSema(gl_lock, 1, NULL); }
+ static void gl_leave(void) { if (gl_lock >= 0) sceKernelSignalSema(gl_lock, 1); }
++static void jq_lock(void) { sceKernelLockMutex(job_lock, 1, NULL); }
++static void jq_unlock(void) { sceKernelUnlockMutex(job_lock, 1); }
+ /* v036 SCREEN SWAP ON CORE 1: vglSwapBuffers waits for the screen's VSync (9-35 ms in the
+  * v035 log) and the game thread waited with it on every drawn frame. Now the presentation
+  * hands the swap to the core 1 thread, which releases the GL lock after it. */
+@@ -628,34 +638,48 @@ static int render_main(SceSize size, void* arg) {
+     (void)size; (void)arg;
+     for (;;) {
+         sceKernelWaitSema(job_sema, 1, NULL);
+-        if (swap_pending) {
+-            uint64_t s0 = sceKernelGetSystemTimeWide();
+-            vglSwapBuffers(GL_FALSE);
+-            __sync_synchronize();
+-            swap_pending = 0;
++        for (;;) {
++            if (swap_pending) {
++                uint64_t s0 = sceKernelGetSystemTimeWide();
++                vglSwapBuffers(GL_FALSE);
++                __sync_synchronize();
++                swap_pending = 0;
++                gl_leave();
++                ++g_vita_swaps;
++                g_vita_swap_us += (unsigned)(sceKernelGetSystemTimeWide() - s0);
++            }
++            int b = -1;
++            jq_lock();
++            if (job_pend >= 0 && job_pend_show) { b = job_run = job_pend; job_pend = -1; }
++            jq_unlock();
++            if (b < 0) break;
++            uint64_t t0 = sceKernelGetSystemTimeWide();
++            gl_enter();
++            latch_apply(&jobs[b].latch);
++            render_impl(&jobs[b].frame);
+             gl_leave();
+-            ++g_vita_swaps;
+-            g_vita_swap_us += (unsigned)(sceKernelGetSystemTimeWide() - s0);
++            g_vita_render_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
++            jq_lock();
++            job_run = -1;
++            jq_unlock();
+         }
+-        if (!job_pending) continue;
+-        job_busy = 1;
+-        __sync_synchronize();
+-        job_pending = 0;
+-        uint64_t t0 = sceKernelGetSystemTimeWide();
+-        gl_enter();
+-        latch_apply(&job_latch);
+-        render_impl(&job_frame);
+-        gl_leave();
+-        g_vita_render_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+-        __sync_synchronize();
+-        job_busy = 0;
+     }
+     return 0;
+ }
+-static void render_wait(void) {
+-    if (!job_pending && !job_busy) return;
++/* Before a presentation (and the drawing on this thread): the newest 3D drawn. */
++static void render_flush(int drop) {
++    if (render_thread < 0) return;
++    jq_lock();
++    int busy = job_pend >= 0 || job_run >= 0;
++    if (job_pend >= 0) {
++        if (drop) job_pend = -1;
++        else if (!job_pend_show) { job_pend_show = 1; ++g_vita_render_forced; }
++    }
++    jq_unlock();
++    if (!busy) return;
++    sceKernelSignalSema(job_sema, 1);
+     uint64_t t0 = sceKernelGetSystemTimeWide();
+-    while (job_pending || job_busy) sceKernelDelayThread(50);
++    while (job_pend >= 0 || job_run >= 0) sceKernelDelayThread(50);
+     ++g_vita_render_waits;
+     g_vita_render_wait_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+ }
+@@ -663,32 +687,44 @@ static void render_thread_start(void) {
+     if (render_thread == -1 && gl_lock >= 0) {
+         extern int g_vita_core_layout;
+         job_sema = sceKernelCreateSema("dq9_r3d_job", 0, 0, 1, NULL);
+-        SceUID t = sceKernelCreateThread("dq9_r3d", render_main, 0x10000100, 256 * 1024, 0,
+-                                         g_vita_core_layout ? 0x20000 : 0x40000, NULL);
+-        render_thread = job_sema >= 0 && t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? t : -2;
++        job_lock = sceKernelCreateMutex("dq9_r3d_q", 0, 0, NULL);
++        SceUID t = job_sema >= 0 && job_lock >= 0
++                 ? sceKernelCreateThread("dq9_r3d", render_main, 0x10000100, 256 * 1024, 0,
++                                         g_vita_core_layout ? 0x20000 : 0x40000, NULL) : -1;
++        render_thread = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? t : -2;
+         vita_log("v035 3D render thread: %s (%08x)\n", render_thread >= 0 ? "running" : "unavailable", (unsigned)t);
+     }
+ }
+ static void render(const Frame3D* frame) {
+     if (g_vita_render_async) render_thread_start();
+-    render_wait();
+     if (!g_vita_render_async || render_thread < 0) {
++        render_flush(1);
+         gl_enter();
+         latch_apply(&latch_pending);
+         render_impl(frame);
+         gl_leave();
+         return;
+     }
++    jq_lock();
++    int w = 0;
++    while (w == job_pend || w == job_run) ++w;          /* one of the three nobody else holds */
++    jq_unlock();
++    JobBuf* j = &jobs[w];
+     int n = frame->n < MAX_POLY ? frame->n : MAX_POLY;
+-    for (int i = 0; i < n; ++i) { job_polys[i] = *frame->order[i]; job_order[i] = &job_polys[i]; }
+-    job_frame = *frame;
+-    job_frame.order = job_order;
+-    job_frame.n = n;
+-    job_latch = latch_pending;
++    for (int i = 0; i < n; ++i) { j->polys[i] = *frame->order[i]; j->order[i] = &j->polys[i]; }
++    j->frame = *frame;
++    j->frame.order = j->order;
++    j->frame.n = n;
++    j->latch = latch_pending;
++    extern int vita_frame_next_drawn(void);
++    int show = !g_vita_render_lazy || vita_frame_next_drawn();
++    jq_lock();
++    if (job_pend >= 0) ++g_vita_render_dropped;
++    job_pend = w;
++    job_pend_show = show;
++    jq_unlock();
+     ++g_vita_render_jobs;
+-    __sync_synchronize();
+-    job_pending = 1;
+-    sceKernelSignalSema(job_sema, 1);
++    if (show) sceKernelSignalSema(job_sema, 1);
+ }
+ static void vblank(void) {}
+ static const Renderer3D renderer = {vblank, render};
+@@ -916,6 +952,7 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+     int sample = g_frame != last_sample && g_frame % 300 == 60;
+     uint64_t start = sample ? sceKernelGetSystemTimeWide() : 0;
+     if (g_vita_swap_async) render_thread_start();
++    render_flush(0);
+     {   uint64_t w0 = sceKernelGetSystemTimeWide();
+         gl_enter();
+         g_vita_present_wait_us += (unsigned)(sceKernelGetSystemTimeWide() - w0); }
+@@ -997,13 +1034,15 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+         }
+         vita_log("v028 wide: %u frames wide, %u frames 4:3 (no 3D)\n", g_vita_wide_frames, g_vita_wide_plain);
+         {   extern int g_vita_corner_ui; extern unsigned g_vita_corner_moved;
+-            vita_log("v036 flat scenes 4:3 %d: %u frames (no perspective %u, textured flat backdrop %u; kept wide: far textured backdrop %u, others %u); corner buttons %d: %u moved\n",
++            vita_log("v037 flat scenes 4:3 %d: %u frames (no perspective %u, kept wide: textured flat backdrop %u, far textured backdrop %u, others %u); corner buttons %d: %u moved\n",
+                      g_vita_flat_43, g_vita_flat_frames, g_vita_flat_why[1], g_vita_flat_why[2], g_vita_flat_why[3], g_vita_flat_why[0],
+                      g_vita_corner_ui, g_vita_corner_moved);
+             g_vita_flat_frames = 0; g_vita_corner_moved = 0; memset(g_vita_flat_why, 0, sizeof g_vita_flat_why); }
+-        vita_log("v035 3D render thread %d: %u frames, %u us drawing, the game waited %u times / %u us (since the last report)\n",
+-                 g_vita_render_async, g_vita_render_jobs, g_vita_render_us, g_vita_render_waits, g_vita_render_wait_us);
++        vita_log("v037 3D render thread %d, only shown frames %d: %u frames, %u not drawn (replaced), %u drawn at the presentation; %u us drawing, the game waited %u times / %u us (since the last report)\n",
++                 g_vita_render_async, g_vita_render_lazy, g_vita_render_jobs, g_vita_render_dropped, g_vita_render_forced,
++                 g_vita_render_us, g_vita_render_waits, g_vita_render_wait_us);
+         g_vita_render_jobs = g_vita_render_us = g_vita_render_waits = g_vita_render_wait_us = 0;
++        g_vita_render_dropped = g_vita_render_forced = 0;
+         vita_log("v036 screen swap on core 1 %d: %u swaps there, %u us waiting for VSync there; game thread waited %u us for the GL lock (since the last report)\n",
+                  g_vita_swap_async, g_vita_swaps, g_vita_swap_us, g_vita_present_wait_us);
+         g_vita_swaps = g_vita_swap_us = g_vita_present_wait_us = 0;
