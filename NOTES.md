@@ -647,6 +647,34 @@ Cambios:
 - **Log:** `v037 3D render thread ...` y `v037 flat scenes ...`.
 - **Ajustes:** versión 37, 36 campos.
 
+### v038 — no construir el 3D de fotogramas no mostrados; tiempos de GPU
+
+Resultados del log de la v037:
+- **Pantalla de elegir partida:** el usuario confirma que se ve bien.
+- **"3D only for shown frames":**
+  - En el campo, 200 de cada 300 trabajos se descartan y no hay ninguno forzado: la predicción acierta.
+  - La espera del swap en el campo baja de ~6 s a 17 ms por informe. El juego no espera al hilo.
+  - Los fps apenas cambian: 31-35 con On frente a 31-33 con Off. La GPU ya no es el límite.
+- **Título (16:9):** el swap sigue esperando ~55 ms por fotograma, aunque casi no hay 3D. Falta
+  medir el tiempo de GPU de la composición ancha (960×544, todo el shader de mezcla por píxel).
+- **Velocidad real:** el estiramiento del sonido es de ~1.8-1.9 y hay ~32 VBlanks por segundo de 60,
+  así que el juego va a algo más de la mitad de la velocidad de una DS. El resto del coste está en el
+  hilo del juego: código ARM9 y trabajo por línea.
+
+Cambios:
+- **Sin construir el 3D de los fotogramas no mostrados** (con la misma opción, "3D only for shown
+  frames"):
+  - En la línea 215, si el fotograma siguiente no se va a dibujar, no se llama a `gl_frame`
+    (2-3 ms en el hilo del juego).
+  - Si al final sí se dibuja, se construye en el VBlank del fotograma siguiente, antes de que la
+    lista nueva sustituya a la vieja ("built late").
+- **Log `v038 GPU time`** (una vez por informe):
+  - `glFinish` tras el 3D en el hilo de dibujo: tiempo de envío y de GPU.
+  - `glFinish` tras la composición en la presentación.
+  - Conteo de listas no construidas y construidas tarde.
+- **Siguiente:** con el perfil del juego ("Game profile (log)") en el campo, buscar las funciones ARM9
+  más pesadas ahora que las esperas de geometría y GPU han desaparecido.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
