@@ -904,6 +904,40 @@ Cambios:
   descartadas, espera que queda un fotograma después).
 - **Ajustes:** versión 45, 43 campos.
 
+### v046 — salto de fotogramas automático más suave
+
+El usuario nota la imagen a trompicones desde hace varias versiones y caídas o paradas. Log de la
+v045 (campo, 16:9):
+- **"2D finishes during the next frame":**
+  - Funciona: 100 de cada 100 fotogramas dibujados se aplazan, sin descartes.
+  - La espera al 2D en VBlank baja de 11-12 % a 6.5-7 %.
+  - Campo: 40.8-46.8 fps con On y 40.7-42.6 con Off.
+- **Por qué va a trompicones:**
+  - El salto automático de la v016 pasa a "1 de cada 3" en cuanto un fotograma tarda más de
+    17.5 ms. A 40-45 fotogramas por segundo del juego solo se muestran 13-15.
+  - Además, en 16:9 nativo la GPU no da abasto: se saltan ~50 de cada 100 presentaciones
+    (`v042 ... 49-51 skipped`), así que se llega a ~7 imágenes por segundo y con ritmo irregular.
+  - En la prueba de la v039, con el 3D a 680×384 ("2x") los swaps no esperaban (17 ms cada 100),
+    mientras que a 960×544 esperaban 2.5-7 s cada 100. El salto está entre 680×384 y 960×544.
+- **Paradas:**
+  - En f1500-1800 (apertura o carga, overlay 16) hay un 66 % en `func_ov016_0218f088`, un decodificador
+    que llama por puntero. No es una espera nuestra.
+  - En el campo, las caídas aisladas a 17-41 fps coinciden con el menú abierto. El menú se contaba
+    como "VBlank: 3D" en el perfil (55-79 %), porque `settings_menu` se llama antes de cambiar
+    `g_vita_sub`.
+
+Cambios:
+- **SMOOTHER AUTO FRAME SKIP** (opción, On por defecto), con histéresis:
+  - Todos los fotogramas hasta ~15.5-18.5 ms.
+  - "1 de cada 2" hasta ~28.5-32 ms, es decir, a partir de ~31 fotogramas por segundo del juego.
+  - "1 de cada 3" solo por debajo de eso.
+  - Con Off se vuelve al de la v016.
+- **Perfil:** el menú abierto es ahora su propio paso ("menu open").
+- **Log de GPU:** también se muestrea en el fotograma 61, porque con el 2D aplazado el 60 se presenta
+  un fotograma después. Así vuelven a salir las líneas `v036-v042` y `GPU timing`.
+- **Recomendación al usuario:** Resolution "2x" en 16:9.
+- **Ajustes:** versión 46, 44 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
