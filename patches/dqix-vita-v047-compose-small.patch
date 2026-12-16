@@ -1,0 +1,197 @@
+diff --git a/vita/build.mk b/vita/build.mk
+index 9848d4d..9cdcf90 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v046$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v047$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 33e8be4..ae0c37c 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -184,7 +184,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.46, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.47, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -220,9 +220,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -256,6 +256,7 @@ static void load_settings(void) {
+     g_vita_r3d_low = r3dlow != 0;
+     g_vita_2d_defer = defer2d != 0;
+     g_vita_smooth_skip = smoothskip != 0;
++    g_vita_compose_small = (unsigned)csmall <= 2 ? csmall : 2;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -276,7 +277,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 46 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 47 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small);
+     fclose(file);
+ }
+ 
+@@ -466,7 +467,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -510,6 +511,7 @@ static const char* item_name(int id) {
+     case M_R3DLOW: return "2D before 3D on core 1";
+     case M_DEFER2D: return "2D finishes during the next frame";
+     case M_SMOOTHSKIP: return "Smoother auto frame skip";
++    case M_CSMALL: return "16:9 composition size";
+     case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+@@ -558,6 +560,7 @@ static const char* item_value(int id) {
+     case M_R3DLOW: return on_off(g_vita_r3d_low);
+     case M_DEFER2D: return on_off(g_vita_2d_defer);
+     case M_SMOOTHSKIP: return on_off(g_vita_smooth_skip);
++    case M_CSMALL: return g_vita_compose_small == 2 ? "3D size, max 384 lines" : g_vita_compose_small ? "3D size" : "Full display";
+     case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+     }
+@@ -605,6 +608,7 @@ static void item_change(int id, int left) {
+     case M_R3DLOW: g_vita_r3d_low = !g_vita_r3d_low; break;
+     case M_DEFER2D: g_vita_2d_defer = !g_vita_2d_defer; break;
+     case M_SMOOTHSKIP: g_vita_smooth_skip = !g_vita_smooth_skip; break;
++    case M_CSMALL: g_vita_compose_small = cycle(g_vita_compose_small, 3, left); break;
+     case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+     }
+diff --git a/vita/gpu.c b/vita/gpu.c
+index b8ae0f3..f961f77 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -913,6 +913,35 @@ typedef struct {
+     int direct, wide;
+ } ScreenDraw;
+ 
++/* v047 16:9 COMPOSITION AT THE 3D'S SIZE: in 16:9 (and with a 3D target above the DS's size)
++ * the compositor shader (ten texture reads and the DS's colour effects per pixel) ran over the
++ * whole 960x544 display: the v046 log has ~85 ms of GPU per presentation, with the 3D target at
++ * 960x544 or at 680x384 alike (the 3D alone took 6-13 ms). Half the drawn frames were then not
++ * shown (v042) and what was shown came at uneven times. The picture is now composed into a
++ * texture at the 3D's own size (0 full display as before, 1 the 3D's size, 2 that but at most
++ * 384 lines high) and scaled onto the display with one plain texture read per pixel. */
++int g_vita_compose_small = 2;
++unsigned g_vita_compose_small_n, g_vita_compose_small_w, g_vita_compose_small_h;
++unsigned g_vita_gpu_queue_us;
++static GLuint dcomp_tex[2], dcomp_fbo[2];
++static int dcomp_w[2], dcomp_h[2], dcomp_ok[2];
++static int direct_target(int i, int w, int h) {
++    if (dcomp_ok[i] && dcomp_w[i] == w && dcomp_h[i] == h) return 1;
++    if (dcomp_fbo[i]) glDeleteFramebuffers(1, &dcomp_fbo[i]);
++    if (dcomp_tex[i]) glDeleteTextures(1, &dcomp_tex[i]);
++    dcomp_tex[i] = make_texture(w, h, GL_RGBA, NULL);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glGenFramebuffers(1, &dcomp_fbo[i]);
++    glBindFramebuffer(GL_FRAMEBUFFER, dcomp_fbo[i]);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dcomp_tex[i], 0);
++    dcomp_ok[i] = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    dcomp_w[i] = w; dcomp_h[i] = h;
++    vita_log("v047 composition texture %d: %dx%d %s\n", i, w, h, dcomp_ok[i] ? "OK" : "failed");
++    return dcomp_ok[i];
++}
++
+ /* A whole DS screen (software composition) into screen[i]: the next texture of its ring
+  * (v019), or the plain texture. */
+ static void upload_screen(int i) {
+@@ -989,6 +1018,12 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+     {   uint64_t w0 = sceKernelGetSystemTimeWide();
+         gl_enter();
+         g_vita_present_wait_us += (unsigned)(sceKernelGetSystemTimeWide() - w0); }
++    if (sample) {                          /* v047: what the GPU still had queued, apart from the composition */
++        uint64_t q0 = sceKernelGetSystemTimeWide();
++        glFinish();
++        g_vita_gpu_queue_us = (unsigned)(sceKernelGetSystemTimeWide() - q0);
++        start = sceKernelGetSystemTimeWide();
++    }
+     glDisable(GL_DEPTH_TEST);
+     glDisable(GL_BLEND);
+     glEnableVertexAttribArray(0);
+@@ -1000,6 +1035,26 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+         if (rect[i].w) draws[i] = prepare_screen(i, i != a, &stats);
+     }
+ 
++    /* v047: direct pictures composed at the 3D's size first (before the display is cleared) */
++    VitaRect shown[2];
++    for (int i = 0; i < 2; ++i) {
++        shown[i] = draws[i].wide ? (VitaRect){0, 0, DISPLAY_W, DISPLAY_H} : rect[i];
++        if (!draws[i].texture || !draws[i].direct || !g_vita_compose_small) continue;
++        int fw = DS_W + 2 * rt_side;
++        int cw = draws[i].wide ? rt_w : rt_w * DS_W / fw, ch = rt_h;
++        if (g_vita_compose_small == 2 && ch > 384) { cw = cw * 384 / ch; ch = 384; }
++        if (ch > shown[i].h) { cw = cw * shown[i].h / ch; ch = shown[i].h; }
++        if (cw > shown[i].w) cw = shown[i].w;
++        if (cw < 16 || ch < 16 || !direct_target(i, cw, ch)) continue;
++        glBindFramebuffer(GL_FRAMEBUFFER, dcomp_fbo[i]);
++        glViewport(0, 0, cw, ch);
++        bind_compositor(i != a, draws[i].wide);
++        quad_clip(draws[i].texture, -1, -1, 1, 1);
++        draws[i].texture = dcomp_tex[i];
++        draws[i].direct = 0;
++        ++g_vita_compose_small_n; g_vita_compose_small_w = cw; g_vita_compose_small_h = ch;
++    }
++
+     uint64_t prepared = sample ? sceKernelGetSystemTimeWide() : 0;
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+     glViewport(0, 0, DISPLAY_W, DISPLAY_H);
+@@ -1009,7 +1064,7 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+         if (!draws[i].texture) continue;
+         if (draws[i].direct) bind_compositor(i != a, draws[i].wide);
+         else glUseProgram(prog_screen);
+-        quad(draws[i].texture, draws[i].wide ? (VitaRect){0, 0, DISPLAY_W, DISPLAY_H} : rect[i]);
++        quad(draws[i].texture, shown[i]);
+     }
+     if (overlay) {
+         if (overlay_rect.w != overlay_w || overlay_rect.h != overlay_h) {
+@@ -1086,6 +1141,10 @@ void vita_gpu_present(const VitaRect rect[2], int a_on_top, int lcd_on,
+             vita_log("v038 GPU time: 3D %u us submitting + %u us GPU (one frame), composition + queue %u us GPU; polygons not built for undrawn frames %u, built late %u\n",
+                      g_vita_gpu_3d_cpu_us, g_vita_gpu_3d_gpu_us, g_vita_gpu_mix_us, g_vita_3d_skipped, g_vita_3d_late);
+             g_vita_3d_skipped = g_vita_3d_late = 0; }
++        vita_log("v047 16:9 composition at the 3D's size %d: %u pictures at %ux%u (since the last report); GPU had %u us queued before, composition alone %u us\n",
++                 g_vita_compose_small, g_vita_compose_small_n, g_vita_compose_small_w, g_vita_compose_small_h,
++                 g_vita_gpu_queue_us, g_vita_gpu_mix_us);
++        g_vita_compose_small_n = 0;
+         vita_log("v036 screen swap on core 1 %d: %u swaps there, %u us waiting for VSync there; game thread waited %u us for the GL lock (since the last report)\n",
+                  g_vita_swap_async, g_vita_swaps, g_vita_swap_us, g_vita_present_wait_us);
+         g_vita_swaps = g_vita_swap_us = g_vita_present_wait_us = 0;

@@ -938,6 +938,23 @@ Cambios:
 - **Recomendación al usuario:** Resolution "2x" en 16:9.
 - **Ajustes:** versión 46, 44 campos.
 
+## v047: composición 16:9 al tamaño del 3D
+
+Log de v046: el salto suave funciona (nivel 1, 20-23 cuadros dibujados/s a 40-45 fps), pero
+en el campo la mitad de las presentaciones se saltaban (v042: 70-82 de 150) y cada swap
+esperaba ~62 ms; la GPU sólo mostraba ~11 cuadros/s, a destiempo (los "trompicones").
+`glFinish` tras la composición: 85-92 ms, igual con el 3D a 960x544 que a 680x384 (Resolution
+2x no cambió nada), y aunque ese cuadro no tuviera 3D nuevo (3D: 3 us de GPU). El 3D solo
+tarda 6-13 ms. Causa: en 16:9 (y con el 3D por encima de 256x192) el shader compositor
+(diez lecturas de textura y los efectos de color del DS por píxel) se ejecutaba sobre toda la
+pantalla de 960x544, sea cual sea la resolución del 3D.
+
+Cambio: la imagen se compone en una textura al tamaño del 3D (opción "16:9 composition size":
+Full display = antes, 3D size, 3D size max 384 lines = por defecto) y se escala a la pantalla
+con una sola lectura por píxel (filtro lineal). Log "v047 16:9 composition at the 3D's size":
+imágenes compuestas así y su tamaño, y en el cuadro de muestra la GPU pendiente antes
+(`glFinish` previo) y la composición sola.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
