@@ -559,6 +559,39 @@ Cambios:
   sprite o un fondo antes de moverlo.
 - **Ajustes:** versión 34, 31 campos.
 
+### v035 — 3D en el núcleo 1, escenas planas en 4:3 y botones de esquina
+
+Resultados de la v034, del log del usuario:
+- **Matrices en sombra:** 0 discrepancias en todos los informes y hasta 145 000 lecturas respondidas
+  sin esperar cada 300 fotogramas. Pero los fps no cambian: ~29 con On y con Off. Esas esperas no eran
+  el límite: el juego encuentra otra cosa en la que esperar.
+- **Esquina superior derecha:** en el campo no hay nada 2D en el motor A. Las notas de DQIX Enhanced
+  (`ui_shift_classify`) explican por qué: el "X Menu" lo dibuja el motor 3D como piezas planas.
+- **Problema nuevo:** con "Bottom only" en 16:9, la pantalla de elegir partida muestra los laterales
+  con franjas. El fondo es un cuadro 3D ortográfico y su textura se estira hacia fuera.
+- **Medida del 3D en el hilo del juego:** "Profile frame: 3D" da 5-8 ms por fotograma, entre
+  `gl_frame` y las llamadas de dibujo de vitaGL.
+
+Cambios:
+- **3D RENDERING ON CORE 1** (opción, On por defecto):
+  - Los polígonos del fotograma se copian (`job_polys`) y los dibuja un hilo `dq9_r3d` en el núcleo 1,
+    junto al hilo del 2D, que está ocupado un ~10 %.
+  - Todo uso de GL (este hilo y la presentación) va bajo el mutex `gl_lock`.
+  - El fotograma siguiente espera a que termine el anterior.
+  - Los registros que se fijan en VBlank (`vita_gpu_latch`) viajan con su fotograma.
+  - `has_frame` ya no baja mientras se dibuja: el hilo del juego lo consulta y, si bajara, caería al
+    renderizador por software.
+- **FLAT 3D SCENES IN 4:3** (opción, On por defecto): si todos los vértices del fotograma tienen la
+  misma w (3D ortográfico, como un dibujo plano), `gl_frame` usa la lista normal y el ancho 256, y
+  la pantalla sale 4:3.
+- **CORNER BUTTONS TO THE EDGES (16:9)** (opción, On por defecto):
+  - Las piezas planas (`ui_flat`) se agrupan cuando se tocan.
+  - Un grupo pequeño (como mucho 72×56) que llega a la esquina superior derecha o izquierda de la
+    imagen DS se desplaza ±side hasta la esquina de la imagen ancha. Las ventanas no se mueven.
+  - El táctil no se corrige: el botón se ve desplazado, pero el toque sigue en su sitio original.
+- **Log:** `v035 3D render thread ...` y `v035 flat scenes ... corner buttons ...`.
+- **Ajustes:** versión 35, 34 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
