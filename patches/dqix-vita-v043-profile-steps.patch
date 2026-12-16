@@ -1,0 +1,168 @@
+diff --git a/runtime/io.c b/runtime/io.c
+index adea6b7..40e769d 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -308,6 +308,13 @@ static void vita_profile_new_frame(void) {
+ /* v018: what the game thread is doing, for the profile (vita/prof.c): 0 ARM9 game code,
+  * 1 ARM7 code, 2 sound, 3 line work (2D, timers, events), 4 frontend (presentation). */
+ volatile int g_vita_where;
++/* v043: finer steps of the game thread's line and frontend work, for the profile */
++volatile int g_vita_sub;
++#ifdef __vita__
++#define SUB(n) (g_vita_sub = (n))
++#else
++#define SUB(n) ((void)0)
++#endif
+ void time_advance_lines(uint32_t lines) {
+     int where_before = g_vita_where;
+     g_vita_where = 3;
+@@ -320,21 +327,25 @@ void time_advance_lines(uint32_t lines) {
+ #endif
+             if (g_frame_limit && g_frame >= g_frame_limit) rt_exit(0);
+         }
++        SUB(1);
+         if (g_vcount < 192) VITA_TIMED(gpu_render_line((int)g_vcount), sample_2d);
+-        else if (g_vcount == 192) { gpu_frame_done(); gpu3d_vblank(); g_vita_where = 4; frontend_frame(); g_vita_where = 3; input_update(); }
+-        else if (g_vcount == 215) gpu3d_render_start();
++        else if (g_vcount == 192) { SUB(2); gpu_frame_done(); SUB(3); gpu3d_vblank(); g_vita_where = 4; frontend_frame(); g_vita_where = 3; SUB(4); input_update(); }
++        else if (g_vcount == 215) { SUB(8); gpu3d_render_start(); }
++        SUB(9);
+         line_events(&g_c9);
+         line_events(&g_c7);
++        SUB(10);
+         timers_update(&g_c9);
+         timers_update(&g_c7);
+-        g_vita_where = 2;
++        g_vita_where = 2; SUB(11);
+         VITA_TIMED(sound_advance(CYCLES_PER_LINE), sample_sound);
+-        g_vita_where = 3;
++        g_vita_where = 3; SUB(12);
+         wifi_advance(CYCLES_PER_LINE);
+-        g_vita_where = 1;
++        g_vita_where = 1; SUB(13);
+         VITA_TIMED(arm7_run(), sample_arm7);
+         g_vita_where = 3;
+     }
++    SUB(0);
+     g_vita_where = where_before;
+ }
+ 
+diff --git a/vita/build.mk b/vita/build.mk
+index 3c7588d..d660439 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v042$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v043$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 8e27e92..e01f70d 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -89,6 +89,7 @@ enum { SKIP_MODES = 4 };
+ static uint64_t frame_start_us, ema_us = 16667;
+ static unsigned level_frames;
+ static uint64_t last_frame_end;
++static unsigned hold_sleeps, hold_us;   /* v043 */
+ 
+ int vita_frame_should_draw(int must) {
+     uint64_t now = sceKernelGetSystemTimeWide();
+@@ -167,7 +168,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.42, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.43, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -717,11 +718,15 @@ void frontend_frame(void) {
+         held_menu_buttons &= pad.buttons;
+         pad.buttons &= ~held_menu_buttons;
+     }
++    extern volatile int g_vita_sub;
++    g_vita_sub = 4;
+     read_game_input(pad);
+     rear_touch();
+     vita_cheats_frame();
+     uint64_t start = g_frame % 300 == 60 ? sceKernelGetSystemTimeWide() : 0;
++    g_vita_sub = 5;
+     vita_audio_push();
++    g_vita_sub = 7;
+     fps_update(0);
+     if (gpu_ready) configure_gpu();
+     vita_fastmem_update();   /* v031: the inline memory paths follow the menu (and anything missed) */
+@@ -778,12 +783,19 @@ void frontend_frame(void) {
+     }
+     uint64_t ready_time = start ? sceKernelGetSystemTimeWide() : 0;
+     if (g_vita_frame_drawn) {
++        g_vita_sub = 6;
+         present(show_fps ? fps_pixels : NULL, (Rect){8, 8, FPS_W, FPS_H});
++        g_vita_sub = 7;
+     } else {
++        g_vita_sub = 14;
+         /* v016: an undrawn frame has no VSync wait: hold the game to 60 frames a second. */
+         uint64_t now = sceKernelGetSystemTimeWide();
+-        if (last_frame_end && now - last_frame_end < 16600) sceKernelDelayThread((SceUInt)(16600 - (now - last_frame_end)));
++        if (last_frame_end && now - last_frame_end < 16600) {
++            sceKernelDelayThread((SceUInt)(16600 - (now - last_frame_end)));
++            ++hold_sleeps; hold_us += (unsigned)(sceKernelGetSystemTimeWide() - now);
++        }
+     }
++    g_vita_sub = 7;
+     last_frame_end = sceKernelGetSystemTimeWide();
+     vita_prof_frame(start != 0);
+     if (start) {
+@@ -792,9 +804,10 @@ void frontend_frame(void) {
+     g_vita_2d_lines = 0;
+     g_vita_2d_wait_us = 0;
+     if (start)
+-        vita_log("Frontend: audio %u us, presentation %u us, GPU 3D %d\n",
++    {   vita_log("Frontend: audio %u us, presentation %u us, GPU 3D %d; v043 60 fps hold: %u sleeps, %u us (since the last report)\n",
+                  (unsigned)(ready_time - start), (unsigned)(sceKernelGetSystemTimeWide() - ready_time),
+-                 gpu_ready && gpu_3d);
++                 gpu_ready && gpu_3d, hold_sleeps, hold_us);
++        hold_sleeps = hold_us = 0; }
+ }
+ 
+ void frontend_shutdown(void) {
+diff --git a/vita/prof.c b/vita/prof.c
+index 327a245..02c7ac7 100644
+--- a/vita/prof.c
++++ b/vita/prof.c
+@@ -22,7 +22,11 @@ const char* recomp7_func_name(uint32_t addr);
+ int g_vita_game_prof;
+ enum { SLOTS = 4096, WHERE = 5 };
+ static uint32_t addr_of[3][SLOTS], hits[3][SLOTS];   /* ARM9 functions, ARM7 functions, ARM9 call sites (v019) */
+-static volatile unsigned total, where_hits[WHERE];
++static volatile unsigned total, where_hits[WHERE], sub_hits[16];
++extern volatile int g_vita_sub;
++static const char* const sub_names[16] = { "game code", "2D line", "VBlank: 2D finish", "VBlank: 3D", "input",
++    "audio push", "presentation", "frontend other", "line 215 3D", "line events", "timers", "sound", "wifi", "ARM7",
++    "60 fps hold (sleep)", "?" };
+ static SceUID sampler = -1;
+ static const char* const where_names[WHERE] = { "ARM9 code", "ARM7 code", "sound", "lines (2D, timers)", "frontend" };
+ 
+@@ -43,6 +47,7 @@ static int sample_thread(SceSize size, void* arg) {
+         uint32_t a = g_vita_cur_fn, lr = g_vita_cur_lr;
+         if (where < 0 || where >= WHERE) where = 3;
+         ++where_hits[where];
++        { int sb = g_vita_sub; if (sb < 0 || sb > 15) sb = 15; ++sub_hits[sb]; }
+         if (where <= 1) count(where, a);
+         if (where == 0) count(2, lr & ~1u);
+         int ph = g_vita_2d_phase;                                    /* v025: the 2D drawing thread too */
+@@ -83,6 +88,9 @@ void vita_prof_frame(int report) {
+     unsigned n = total;
+     vita_log("v025 game profile: %u samples:", n);
+     for (int w = 0; w < WHERE; ++w) vita_log(" %s %.1f%%", where_names[w], where_hits[w] * 100.0 / n);
++    vita_log("\n  v043 game thread steps:");
++    for (int i = 0; i < 16; ++i) if (sub_hits[i]) vita_log(" %s %.1f%%", sub_names[i], sub_hits[i] * 100.0 / n);
++    memset((void*)sub_hits, 0, sizeof sub_hits);
+     vita_log("\n  ARM9 functions (share of all samples):\n");
+     top(0, 10, n);
+     vita_log("  ARM7 functions:\n");

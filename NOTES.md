@@ -810,6 +810,38 @@ Cambios:
 - **Pendiente:** perfil del juego con la v041/v042 para ver el reparto real ahora que las esperas de
   geometría ya no existen. Investigar por qué la composición ancha cuesta tanto a la GPU.
 
+### v043 — perfil por pasos del hilo del juego
+
+Resultados del log de la v042 (16:9, con el perfil del juego):
+- **"No wait for a busy GPU":**
+  - Se saltan 5-30 presentaciones de cada ~100 y el juego ya no espera al hilo del núcleo 1 (0 veces,
+    frente a 60-81 veces y ~0.4-0.8 s con Off).
+  - Título: 64-67 fps, antes 37-38.
+  - Campo: 33.5-37.2 con On frente a 33.2-33.6 con Off.
+- **Perfil nuevo (campo):**
+
+  | Categoría | Peso |
+  |---|---|
+  | Código ARM9 | 42-47 % |
+  | Líneas | 25-30 % (ahora la segunda categoría) |
+  | Frontend | 18-25 % |
+  | ARM7 | 5 % |
+
+  - DisableIRQ 8-9 %; desde `ConfigureDMATransferAtomic` (DMA a la FIFO) 7.5-8 %.
+  - `SubmitCommandToGeometryFifo` 6 %.
+  - G3X_Reset ya no aparece.
+- **Lo que falta saber:** "líneas" y "frontend" suman casi la mitad del hilo del juego y no se sabe en
+  qué.
+
+Cambios (solo diagnóstico):
+- **`g_vita_sub`:** paso fino del hilo del juego, muestreado con el perfil. Pasos: 2D de la línea, fin
+  del 2D en VBlank, 3D en VBlank, entrada, envío de audio, presentación, resto del frontend, 3D de la
+  línea 215, eventos de línea, temporizadores, sonido, wifi, ARM7, y la espera que sujeta a 60 fps
+  los fotogramas no dibujados.
+- **Log:**
+  - `v043 game thread steps` en el informe del perfil.
+  - `60 fps hold: sleeps, us` en la línea "Frontend".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
