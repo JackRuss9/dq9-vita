@@ -1,0 +1,201 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index 08269af..3f2a247 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -1270,8 +1270,32 @@ static void worker_post(int line, uint16_t pow) {
+     atomic_store_explicit(&s_posted, seq + 1, memory_order_release);
+ }
+ 
++/* v045 2D FINISHES DURING THE NEXT FRAME: the game runs its frame, then idles until VBlank,
++ * and the emulator runs the remaining scanlines in one burst; their 2D lines reached the worker
++ * all at once and the game waited for them at VBlank (10-14 % of the game thread in the v044
++ * profile). When the next frame will not be drawn (frame skip), nothing touches this frame's
++ * layers until the following drawn frame: the VBlank no longer waits, and the frontend presents
++ * this frame one frame later, after vita_2d_finish_deferred(). If the next frame is drawn after
++ * all (the frame skip changed level, a capture), line 0 waits as before and that presentation
++ * is dropped. */
++int g_vita_2d_defer = 1, g_vita_2d_deferred;
++unsigned g_vita_2d_defer_n, g_vita_2d_defer_drop, g_vita_2d_defer_wait_us;
++static void vita_2d_wait_all(unsigned* acc) {
++    unsigned posted = atomic_load_explicit(&s_posted, memory_order_relaxed);
++    if (atomic_load_explicit(&s_done, memory_order_acquire) != posted) {
++        uint64_t t0 = sceKernelGetSystemTimeWide();
++        while (atomic_load_explicit(&s_done, memory_order_acquire) != posted) {}
++        *acc += (unsigned)(sceKernelGetSystemTimeWide() - t0);
++    }
++}
++void vita_2d_finish_deferred(void) {
++    if (!g_vita_2d_deferred) return;
++    vita_2d_wait_all(&g_vita_2d_defer_wait_us);
++    g_vita_2d_deferred = 0;
++}
+ /* Before anything reads this frame's lines (VBlank) and before the next frame starts. */
+ void vita_2d_sync(void) {
++    if (g_vita_2d_deferred) return;
+     if (!s_worker_frame) return;
+     unsigned posted = atomic_load_explicit(&s_posted, memory_order_relaxed);
+     if (atomic_load_explicit(&s_done, memory_order_acquire) != posted) {
+@@ -1291,6 +1315,10 @@ void gpu_render_line_(int line) {
+         gpu_frame_start();
+ #ifdef __vita__
+         g_vita_frame_drawn = vita_frame_should_draw(g_cap_active);
++        if (g_vita_2d_deferred && (g_vita_frame_drawn || g_cap_active)) {
++            vita_2d_finish_deferred();                  /* (the deferred presentation is dropped) */
++            ++g_vita_2d_defer_drop;
++        }
+         s_worker_frame = g_vita_frame_drawn && g_vita_2d_worker && g_vita_layer_frame && !g_cap_active && worker_start();
+ #endif
+     }
+@@ -1341,7 +1369,13 @@ static void write_ppm(const char* path) {
+ 
+ void gpu_frame_done(void) {
+ #ifdef __vita__
+-    vita_2d_sync();
++    {   int vita_frame_next_drawn(void);
++        if (g_vita_2d_defer && s_worker_frame && !g_cap_active && !g_vita_2d_deferred && !vita_frame_next_drawn()) {
++            g_vita_2d_deferred = 1;                     /* finished and presented during the next frame */
++            s_worker_frame = 0;
++            ++g_vita_2d_defer_n;
++        } else vita_2d_sync();
++    }
+ #endif
+ #ifdef DQIX_PIXDBG
+     {   /* DQIX_VDUMP=dir,frame,...: VRAM, palettes, OAM, IO and main RAM at those frames */
+diff --git a/vita/build.mk b/vita/build.mk
+index c6d6be2..a902549 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v044$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v045$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 4f48f31..7231154 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -53,7 +53,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -169,7 +169,7 @@ static int game_thread(SceSize size, void* arg) {
+ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+-    vita_log("DQIX Vita M5 v0.44, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.45, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -205,9 +205,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -239,6 +239,7 @@ static void load_settings(void) {
+     g_vita_present_skip = pskip != 0;
+     g_vita_smart_cap = smartcap != 0;
+     g_vita_r3d_low = r3dlow != 0;
++    g_vita_2d_defer = defer2d != 0;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -259,7 +260,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 44 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 45 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer);
+     fclose(file);
+ }
+ 
+@@ -449,7 +450,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -491,6 +492,7 @@ static const char* item_name(int id) {
+     case M_PSKIP: return "No wait for a busy GPU";
+     case M_SMARTCAP: return "Smart 60 FPS cap";
+     case M_R3DLOW: return "2D before 3D on core 1";
++    case M_DEFER2D: return "2D finishes during the next frame";
+     case M_REAR: return "Rear touch changes layout";
+     case M_RENDERER: return "3D renderer";
+     }
+@@ -537,6 +539,7 @@ static const char* item_value(int id) {
+     case M_PSKIP: return on_off(g_vita_present_skip);
+     case M_SMARTCAP: return on_off(g_vita_smart_cap);
+     case M_R3DLOW: return on_off(g_vita_r3d_low);
++    case M_DEFER2D: return on_off(g_vita_2d_defer);
+     case M_REAR: return on_off(g_vita_rear_layout);
+     case M_RENDERER: return gpu_3d ? "GPU (beta)" : "Software";
+     }
+@@ -582,6 +585,7 @@ static void item_change(int id, int left) {
+     case M_PSKIP: g_vita_present_skip = !g_vita_present_skip; break;
+     case M_SMARTCAP: g_vita_smart_cap = !g_vita_smart_cap; break;
+     case M_R3DLOW: g_vita_r3d_low = !g_vita_r3d_low; break;
++    case M_DEFER2D: g_vita_2d_defer = !g_vita_2d_defer; break;
+     case M_REAR: g_vita_rear_layout = !g_vita_rear_layout; break;
+     case M_RENDERER: gpu_3d = !gpu_3d; break;
+     }
+@@ -791,10 +795,25 @@ void frontend_frame(void) {
+         text_draw(fps_pixels, FPS_W, FPS_H, 6, 3, 23, 0xffffff, label);
+     }
+     uint64_t ready_time = start ? sceKernelGetSystemTimeWide() : 0;
+-    if (g_vita_frame_drawn) {
+-        g_vita_sub = 6;
+-        present(show_fps ? fps_pixels : NULL, (Rect){8, 8, FPS_W, FPS_H});
+-        g_vita_sub = 7;
++    {   /* v045: a drawn frame whose 2D lines are still being drawn is presented next frame */
++        extern int g_vita_2d_deferred; void vita_2d_finish_deferred(void);
++        static int pending;
++        if (pending) {
++            pending = 0;
++            if (g_vita_2d_deferred) {
++                g_vita_sub = 2;
++                vita_2d_finish_deferred();
++                g_vita_sub = 6;
++                present(show_fps ? fps_pixels : NULL, (Rect){8, 8, FPS_W, FPS_H});
++                g_vita_sub = 7;
++            }
++        }
++        if (g_vita_frame_drawn && g_vita_2d_deferred) pending = 1;
++        else if (g_vita_frame_drawn) {
++            g_vita_sub = 6;
++            present(show_fps ? fps_pixels : NULL, (Rect){8, 8, FPS_W, FPS_H});
++            g_vita_sub = 7;
++        }
+     }
+     g_vita_sub = 14;
+     if (g_vita_smart_cap) {
+@@ -825,6 +844,10 @@ void frontend_frame(void) {
+     vita_prof_frame(start != 0);
+     if (start) {
+         vita_log("v016 2D core 2: %u lines, game thread waited %u us at VBlank\n", g_vita_2d_lines, g_vita_2d_wait_us);
++        {   extern int g_vita_2d_defer; extern unsigned g_vita_2d_defer_n, g_vita_2d_defer_drop, g_vita_2d_defer_wait_us;
++            vita_log("v045 2D finishes during the next frame %d: %u frames, %u presentations dropped, %u us still waited a frame later (since the last report)\n",
++                     g_vita_2d_defer, g_vita_2d_defer_n, g_vita_2d_defer_drop, g_vita_2d_defer_wait_us);
++            g_vita_2d_defer_n = g_vita_2d_defer_drop = g_vita_2d_defer_wait_us = 0; }
+     }
+     g_vita_2d_lines = 0;
+     g_vita_2d_wait_us = 0;

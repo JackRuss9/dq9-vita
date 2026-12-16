@@ -877,6 +877,33 @@ Cambios:
   tiene líneas. Al cambiar la opción se llama a `sceKernelChangeThreadPriority` (resultado en el log).
 - **Ajustes:** versión 44, 42 campos.
 
+### v045 — el 2D termina durante el fotograma siguiente
+
+Resultados del log de la v044 (campo, 16:9):
+- **Smart 60 FPS cap:**
+  - Con On, la espera de "60 fps hold" en el campo baja a 0 %.
+  - El usuario lo comparó con Off: 37.4-41.6 fps con On frente a 34.6-37.5 con Off, unos +3-4 fps.
+  - El título queda fijo en 60.
+- **2D before 3D on core 1:** la espera al 2D baja a ~10.5 % con On, frente a 13-14 % con Off: ~3
+  puntos. El usuario la dejó en Off desde f6360 (log `v044 ... same as the 2D worker`).
+- **El 2D sigue en 10-14 %.** El juego hace su fotograma y luego espera al VBlank. El emulador corre
+  de golpe las líneas que faltan, así que sus líneas 2D llegan todas juntas al hilo del 2D y el
+  juego las espera en el VBlank.
+
+Cambios:
+- **2D FINISHES DURING THE NEXT FRAME** (opción, On por defecto):
+  - Si el fotograma siguiente no se va a dibujar (salto de fotogramas), `gpu_frame_done` no espera
+    al 2D (`g_vita_2d_deferred`).
+  - El frontend presenta ese fotograma en el VBlank siguiente, tras `vita_2d_finish_deferred()`,
+    que espera a todas las líneas publicadas sin mirar `s_worker_frame`.
+  - Nada toca las capas de un fotograma hasta el siguiente fotograma dibujado: los fotogramas no
+    dibujados no dibujan 2D y la lista 3D no se construye para ellos.
+  - Si el siguiente sí se dibuja (cambio de nivel del salto o una captura), la línea 0 espera y esa
+    presentación se descarta.
+- **Log:** `v045 2D finishes during the next frame` (fotogramas aplazados, presentaciones
+  descartadas, espera que queda un fotograma después).
+- **Ajustes:** versión 45, 43 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
