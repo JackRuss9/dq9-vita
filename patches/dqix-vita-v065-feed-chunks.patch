@@ -1,0 +1,110 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index a657287..bf009ce 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1440,7 +1440,7 @@ unsigned g_vita_gx_block_words, g_vita_gx_block_us;
+ int g_vita_gx_feed = 1, g_vita_gx_pack = 1;
+ unsigned g_vita_gx_packs;
+ unsigned g_vita_gx_feed_words, g_vita_gx_feed_skipped;
+-unsigned g_vita_feed_sh_us, g_vita_feed_q_us, g_vita_shadow_fast_n;
++unsigned g_vita_feed_sh_us, g_vita_feed_q_us, g_vita_shadow_fast_n, g_vita_shadow_slow_n;
+ int g_vita_shadow_fast = 1;
+ static int gx_feed_block(const uint8_t* src, uint32_t n, int step) {
+     const uint8_t* p = src;
+@@ -1453,6 +1453,7 @@ static int gx_feed_block(const uint8_t* src, uint32_t n, int step) {
+      * commands' parameter counts from the table, and the parameters skipped in one step unless
+      * one of the four is a matrix command (run on the copy). The v063 log on the world map: the
+      * copy's pass took a fifth of the game thread (8 M words a report, one command at a time). */
++  for (;;) {                       /* v065: back to the fast scan whenever the slow one leaves a command boundary */
+     if (g_vita_shadow_fast) {
+         while (i < n && sh.fidx >= sh.fncmd) {
+             u32 h; memcpy(&h, p, 4);
+@@ -1475,8 +1476,9 @@ static int gx_feed_block(const uint8_t* src, uint32_t n, int step) {
+             ++g_vita_shadow_fast_n;
+         }
+     }
+-    while (i < n) {
+-        if (sh.fidx >= sh.fncmd) { u32 v; memcpy(&v, p, 4); sh_write(0x400, v); p += step; ++i; continue; }
++    if (i >= n) break;
++    {
++        if (sh.fidx >= sh.fncmd) { u32 v; memcpy(&v, p, 4); sh_write(0x400, v); p += step; ++i; ++g_vita_shadow_slow_n; continue; }
+         uint8_t c = sh.fcmds[sh.fidx];
+         int need = (int)param_count[c] - sh.fnp;
+         if (need <= 0 || sh.fnp < 0) { u32 v; memcpy(&v, p, 4); sh_write(0x400, v); p += step; ++i; continue; }
+@@ -1487,6 +1489,7 @@ static int gx_feed_block(const uint8_t* src, uint32_t n, int step) {
+         sh.fnp += (int)k; p += k * (uint32_t)step; i += k;
+         if (sh.fnp >= param_count[c]) { if (mtx) sh_exec(c, sh.fparams); sh.fnp = 0; sh.fidx++; sh_fifo_zero(); }
+     }
++  }
+     uint64_t ft1 = timed ? sceKernelGetProcessTimeWide() : 0;
+     if (timed) g_vita_feed_sh_us += 16u * (unsigned)(ft1 - ft0);
+     unsigned w = gxq_wl;
+@@ -3092,6 +3095,7 @@ void wrap_gx_send(Cpu* c) {
+             if (!p) break;
+             uint32_t n = 0x400 - (src & 0x3FF);
+             if (n > end - src) n = end - src;
++            if (end - src > n && end - src <= 0x10000 && mem9_ptr(end - 1, 0) == p + (end - src) - 1) n = end - src;   /* v065 */
+             if (n >= 4 && gx_write_fifo_block(p, n / 4, 4)) { memcpy(&last, p + n - 4, 4); g_vita_gx_send_block += n / 4; }   /* v055 */
+             else for (uint32_t i = 0; i < n; i += 4) { memcpy(&last, p + i, 4); gx_write(0x400, last); }
+             src += n;
+diff --git a/runtime/io.c b/runtime/io.c
+index 4738344..eb1a55d 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -233,11 +233,15 @@ void gx_send_list(uint32_t s, uint32_t count) {
+             if (!src) break;
+             uint32_t n = (0x400 - (s & 0x3FF)) / 4;
+             if (n > count) n = count;
++            /* v065: the whole list at once when it lies in one piece of memory (it was cut every
++             * 1 KB, and a command running over a cut took the slow scan of the matrix copy) */
++            if (count > n && count <= 0x4000 && mem9_ptr(s + 4 * count - 1, 0) == src + 4 * count - 1) n = count;
+             extern int gx_write_fifo_block(const uint8_t* src, uint32_t n, int step);
+             extern uint64_t vita_now_us(void); extern unsigned g_vita_gx_block_us;
+-            uint64_t bt0 = vita_now_us();
++            static unsigned bt_n; int timed = (++bt_n & 15) == 0;     /* v065: one in 16 timed */
++            uint64_t bt0 = timed ? vita_now_us() : 0;
+             int done = gx_write_fifo_block(src, n, 4);
+-            g_vita_gx_block_us += (unsigned)(vita_now_us() - bt0);
++            if (timed) g_vita_gx_block_us += 16u * (unsigned)(vita_now_us() - bt0);
+             if (!done) for (uint32_t i = 0; i < n; ++i) { uint32_t v; memcpy(&v, src + 4 * i, 4); gx_write(0x400, v); }
+             s += 4 * n; count -= n; g_vita_dma_fast_fifo += n;
+         }
+diff --git a/vita/build.mk b/vita/build.mk
+index db8de77..dd95e9a 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v064$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v065$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 35d2978..9fd020e 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -251,7 +251,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.64, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.65, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -1230,9 +1230,9 @@ void frontend_frame(void) {
+         extern unsigned g_vita_ps_polys, g_vita_ps_wait_us, g_vita_ps_sleeps, g_vita_ps_busy_us;
+         vita_log("v063 polygon setup on second core %d: %u polygons, busy %u us, slept %u times, the game waited %u us for it at VBlank (since the last report)\n",
+                  g_vita_ps, g_vita_ps_polys, g_vita_ps_busy_us, g_vita_ps_sleeps, g_vita_ps_wait_us);
+-        extern unsigned g_vita_shadow_fast_n;
+-        vita_log("v064 fast matrix copy scan %d: %u packed commands at a time (since the last report)\n", g_vita_shadow_fast, g_vita_shadow_fast_n);
+-        g_vita_shadow_fast_n = 0;
++        extern unsigned g_vita_shadow_fast_n, g_vita_shadow_slow_n;
++        vita_log("v064 fast matrix copy scan %d: %u packed commands at a time, %u headers the slow way (since the last report)\n", g_vita_shadow_fast, g_vita_shadow_fast_n, g_vita_shadow_slow_n);
++        g_vita_shadow_fast_n = g_vita_shadow_slow_n = 0;
+         g_vita_ps_polys = g_vita_ps_wait_us = g_vita_ps_sleeps = g_vita_ps_busy_us = 0;
+         g_vita_guard_n = g_vita_guard_dropped = g_vita_rect_n = g_vita_feed_sh_us = g_vita_feed_q_us = 0;
+         g_vita_skip43_polys = g_vita_skip43_rebuilt = g_vita_skip43_lost = g_vita_gx_packs = 0;

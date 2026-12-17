@@ -1275,6 +1275,17 @@ Cambios:
 - Tras una batalla (su captura de pantalla), la lista 4:3 se construía en el núcleo de geometría durante 600 fotogramas, sin el segundo núcleo: el juego esperaba 1–1,5 s por informe (30 fps al salir). Ahora son 30 fotogramas, igual que en las escenas planas.
 - "Polygon setup on second core": Off / 2D core / Core 3. En el núcleo 3 va con menos prioridad que el sonido y el dibujo 3D. En el log v063, con el núcleo 2D ocupado 5–6 s por informe, "VBlank: 2D finish" subía al 15 %.
 
+## v065: escaneo rápido continuo y listas de geometría enteras
+
+- Log v064 en el mapa (~50 fps): mismatches 0, así que el escaneo rápido es correcto. La sombra baja de 1,3 a 0,9 s por informe, pero SendQueuedDataToGeometryFifo sigue en el 17 % del hilo del juego.
+- Dos motivos. Las listas se entregaban en trozos de 1 KB, y un comando partido entre dos trozos hacía que el resto del trozo siguiente fuera por la ruta lenta: la ruta lenta no volvía a la rápida. Ahora vuelve en cuanto queda en un límite de comando, y las listas se entregan enteras cuando están en una sola pieza de memoria (hasta 64 KB en `gx_send_list` y `wrap_gx_send`).
+- La medida de tiempo por bloque (dos llamadas al sistema por KB) pasa a ser 1 de cada 16.
+- Log v064: añade las cabeceras que van por la ruta lenta.
+- "Polygon setup on second core" en Core 3 baja los fps y corta el sonido. Queda en el núcleo 2D.
+
+### Pendiente: paredes que ondulan en el mapa
+El usuario ve en algunas paredes del mapa del mundo (montañas) un movimiento ondulante, como aire caliente. No es del juego. No desaparece apagando Polygon setup on second core, Smooth 3D textures, 4:3 polygons only when needed, Packed geometry queue, Fast geometry feed ni Native geometry commands. Hay que analizarlo más adelante. Ideas: precisión de w o z en polígonos grandes (división de perspectiva, z por vértice con gdiv), o interpolación de texturas en polígonos muy recortados.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
