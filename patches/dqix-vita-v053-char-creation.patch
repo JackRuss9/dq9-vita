@@ -1,0 +1,353 @@
+diff --git a/runtime/cpu_bios.c b/runtime/cpu_bios.c
+index 61b4f82..88c40d6 100644
+--- a/runtime/cpu_bios.c
++++ b/runtime/cpu_bios.c
+@@ -93,7 +93,16 @@ void irq_service(Cpu* c) {
+     c->r[13] = sp;
+     c->r[0] = k->id == 0 ? g_dtcm_base + DTCM_SIZE : 0x04000000;
+     c->r[14] = 0xFFFF0290u;
++#ifdef __vita__
++    /* v053: how much of the game thread goes into interrupt handlers (ARM9) */
++    extern unsigned g_vita_irq_n, g_vita_irq_us;
++    extern uint64_t vita_now_us(void);
++    uint64_t irq_t0 = k->id == 0 ? vita_now_us() : 0;
++#endif
+     b->call(c, b->r32(core_irq_handler_slot(k)), 0xFFFF0018u);
++#ifdef __vita__
++    if (k->id == 0) { ++g_vita_irq_n; g_vita_irq_us += (unsigned)(vita_now_us() - irq_t0); }
++#endif
+     /* return: restore the interrupted state (IRQ stack is balanced again) */
+     c->r[13] += 24;
+     cpu_set_mode(c, save.cpsr_ctl & 0x1F);
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 3b17edf..03bbc34 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1175,7 +1175,7 @@ static int box_params, box_answered;
+  * (~8000 words a frame in the field, ~7 % of the game thread); the words went one by one
+  * through gx_write. Same work (shadow matrices, queue for the geometry core) in one loop. */
+ int g_vita_gx_block = 1;
+-unsigned g_vita_gx_block_words;
++unsigned g_vita_gx_block_words, g_vita_gx_block_us;
+ int gx_write_fifo_block(const uint8_t* src, uint32_t n, int step) {
+     if (!g_vita_gx_block || !g_vita_gx_async || gx_worker_state != 1) return 0;
+     box_params = 0;
+diff --git a/runtime/io.c b/runtime/io.c
+index d2cecd4..48589d5 100644
+--- a/runtime/io.c
++++ b/runtime/io.c
+@@ -170,7 +170,11 @@ static void dma_run(Core* k, int ch) {
+                 uint32_t n = sctl == 0 ? (0x400 - (s & 0x3FF)) / 4 : (s & 0x3FF) / 4 + 1;
+                 if (n > count) n = count;
+                 { extern int gx_write_fifo_block(const uint8_t* src, uint32_t n, int step);
+-                  if (gx_write_fifo_block(src, n, sctl == 0 ? 4 : -4)) {
++                  extern uint64_t vita_now_us(void); extern unsigned g_vita_gx_block_us;
++                  uint64_t bt0 = vita_now_us();
++                  int done = gx_write_fifo_block(src, n, sctl == 0 ? 4 : -4);
++                  g_vita_gx_block_us += (unsigned)(vita_now_us() - bt0);
++                  if (done) {
+                       s += sctl == 0 ? 4 * n : (uint32_t)(-4 * (int32_t)n);
+                       count -= n; g_vita_dma_fast_fifo += n; continue; } }
+                 for (uint32_t i = 0; i < n; ++i) {
+diff --git a/runtime/native_hot.c b/runtime/native_hot.c
+index f87063c..850b5fa 100644
+--- a/runtime/native_hot.c
++++ b/runtime/native_hot.c
+@@ -13,7 +13,7 @@ int g_vita_native_hot = 1;
+ #else
+ int g_vita_native_hot = 0;
+ #endif
+-unsigned g_vita_native_hot_n[2];
++unsigned g_vita_native_hot_n[3];
+ 
+ static inline int32_t s16(uint32_t v) { return (int32_t)(int16_t)v; }
+ 
+@@ -75,7 +75,7 @@ void wrap_memcmp8_chk(Cpu* c);
+ void native_glyph_selftest(void);
+ void wrap_memcmp8(Cpu* c) {
+ #ifndef __vita__
+-    { static int once; if (!once) { once = 1; native_glyph_selftest(); } }
++    { static int once; if (!once) { once = 1; native_glyph_selftest(); } static int n2; if (++n2 == 2000) { extern void native_find_selftest(void); native_find_selftest(); } }
+     if (ncmp_on > 0 && !g_vita_native_hot) { wrap_memcmp8_chk(c); return; }
+ #endif
+     if (!g_vita_native_hot || g_mem_rwatch) { wrap_memcmp8_orig(c); return; }
+@@ -100,6 +100,73 @@ void wrap_memcmp8(Cpu* c) {
+     c->r[0] = 0;
+ }
+ 
++
++/* ---- v053: three linear searches of the same table list (character creation: up to 16 %)
++ * table list = the literal of the `ldr rX, =list` in func_0204254c (USA) / 0204255c (EUR). */
++static uint32_t named_tables(void) {
++    static uint32_t base;
++    if (!base) {
++        uint32_t ia = rom_is_eur() ? 0x0204256Cu : 0x0204255Cu;
++        uint32_t insn = mem_read32(ia);
++        if ((insn & 0x0F7F0000u) == 0x051F0000u) {      /* ldr rX, [pc, #imm] */
++            uint32_t imm = insn & 0xFFF, la = ia + 8 + ((insn & 0x00800000u) ? imm : (uint32_t)-(int32_t)imm);
++            base = mem_read32(la);
++        }
++    }
++    return base;
++}
++static int name_equal(uint32_t a, uint32_t b, uint32_t n) {    /* memcmp8 == 0 */
++    for (uint32_t i = 0; i < n; ++i) if (mem_read8(a + i) != mem_read8(b + i)) return 0;
++    return 1;
++}
++/* func_020424e4 (USA; 020424f4 EUR): index of the entry named r0 in table r1, -1 */
++void wrap_find_named_index_orig(Cpu* c);
++__attribute__((optimize("O2")))
++void wrap_find_named_index(Cpu* c) {
++    uint32_t list = named_tables();
++    if (!g_vita_native_hot || !list || g_mem_rwatch) { wrap_find_named_index_orig(c); return; }
++    ++g_vita_native_hot_n[2];
++    uint32_t name = c->r[0];
++    if (!name) { c->r[0] = 0xFFFFFFFFu; return; }
++    uint32_t t = mem_read32(list + (c->r[1] << 2)), n = mem_read32(t + 4), arr = mem_read32(t + 0x10);
++    for (uint32_t i = 0; i < n; ++i) {
++        uint32_t e = arr + (i << 3);
++        uint32_t len = (uint32_t)((int32_t)((uint32_t)(int32_t)(int8_t)mem_read8(e + 5) << 26) >> 26);
++        if (name_equal(mem_read32(e), name, len)) { c->r[0] = i; return; }
++    }
++    c->r[0] = 0xFFFFFFFFu;
++}
++/* func_0204254c (USA; 0204255c EUR): the entry named r0 in table r1, or 0 */
++void wrap_find_named_orig(Cpu* c);
++__attribute__((optimize("O2")))
++void wrap_find_named(Cpu* c) {
++    uint32_t list = named_tables();
++    if (!g_vita_native_hot || !list || g_mem_rwatch) { wrap_find_named_orig(c); return; }
++    ++g_vita_native_hot_n[2];
++    uint32_t name = c->r[0];
++    if (!name) { c->r[0] = 0; return; }
++    uint32_t t = mem_read32(list + (c->r[1] << 2)), n = mem_read32(t + 4), arr = mem_read32(t + 0x10);
++    for (uint32_t i = 0; i < n; ++i) {
++        uint32_t e = arr + (i << 3);
++        uint32_t len = (uint32_t)((int32_t)((uint32_t)(int32_t)(int8_t)mem_read8(e + 5) << 26) >> 26);
++        if (name_equal(mem_read32(e), name, len)) { c->r[0] = e; return; }
++    }
++    c->r[0] = 0;
++}
++/* func_020425e4 (USA; 020425f4 EUR): the byte after the 16-bit key (r1 << 8 | r0) in table r2 */
++void wrap_find_key16_orig(Cpu* c);
++__attribute__((optimize("O2")))
++void wrap_find_key16(Cpu* c) {
++    uint32_t list = named_tables();
++    if (!g_vita_native_hot || !list || g_mem_rwatch) { wrap_find_key16_orig(c); return; }
++    ++g_vita_native_hot_n[2];
++    uint32_t key = ((c->r[0] & 0xFF) | ((c->r[1] << 24) >> 16)) & 0xFFFF;
++    uint32_t t = mem_read32(list + (c->r[2] << 2)), n = mem_read32(t + 8), p = mem_read32(t + 0xC);
++    for (uint32_t i = 0; i < n; ++i, p += 4)
++        if (mem_read16(p) == key) { c->r[0] = (uint32_t)(int32_t)(int8_t)mem_read8(p + 2); return; }
++    c->r[0] = 0;
++}
++
+ #ifndef __vita__
+ /* host check (DQIX_NATIVECMP=1): run the game's code and the native one from the same state
+  * and compare registers and memory. */
+@@ -162,3 +229,39 @@ void native_glyph_selftest(void) {
+     fprintf(stderr, "GLYPHTEST: %d cases, %d differ\n", n, bad);
+ }
+ #endif
++#ifndef __vita__
++void fn_main_020424f4_orig(Cpu* c); void fn_main_0204255c_orig(Cpu* c); void fn_main_020425f4_orig(Cpu* c);
++void native_find_selftest(void) {
++    if (!getenv("DQIX_FINDTEST")) return;
++    uint32_t list = named_tables(); int calls = 0, bad = 0;
++    fprintf(stderr, "FINDTEST list %08x\n", list);
++    const uint32_t STK = 0x023A0000u;
++    for (uint32_t ti = 0; ti < 64; ++ti) {
++        uint32_t t = mem_read32(list + ti * 4);
++        if ((t >> 24) != 2) continue;
++        uint32_t n = mem_read32(t + 4), arr = mem_read32(t + 0x10);
++        if (n > 4000 || (arr >> 24) != 2) continue;
++        for (uint32_t i = 0; i < n + 2; ++i) {
++            uint32_t name = i < n ? mem_read32(arr + i * 8) : (i == n ? 0 : 0x02000000u);
++            for (int f = 0; f < 2; ++f) {
++                Cpu a; memset(&a, 0, sizeof a); a.r[0] = name; a.r[1] = ti; a.r[13] = STK; a.r[14] = 0x02000000u;
++                Cpu b = a; g_cyc = 0;
++                if (f == 0) { fn_main_020424f4_orig(&a); g_vita_native_hot = 1; wrap_find_named_index(&b); }
++                else { fn_main_0204255c_orig(&a); g_vita_native_hot = 1; wrap_find_named(&b); }
++                g_vita_native_hot = 0; ++calls;
++                if (a.r[0] != b.r[0] && bad++ < 5) fprintf(stderr, "FINDTEST differ f%d t%u i%u: %08x / %08x\n", f, ti, i, a.r[0], b.r[0]);
++            }
++        }
++        uint32_t nk = mem_read32(t + 8), p = mem_read32(t + 0xC);
++        if (nk < 4000 && (p >> 24) == 2)
++            for (uint32_t i = 0; i < nk + 1; ++i) {
++                uint32_t key = i < nk ? mem_read16(p + i * 4) : 0xFFFF;
++                Cpu a; memset(&a, 0, sizeof a); a.r[0] = key & 0xFF; a.r[1] = key >> 8; a.r[2] = ti; a.r[13] = STK; a.r[14] = 0x02000000u;
++                Cpu b = a; g_cyc = 0;
++                fn_main_020425f4_orig(&a); g_vita_native_hot = 1; wrap_find_key16(&b); g_vita_native_hot = 0; ++calls;
++                if (a.r[0] != b.r[0] && bad++ < 5) fprintf(stderr, "FINDTEST key differ t%u i%u: %08x / %08x\n", ti, i, a.r[0], b.r[0]);
++            }
++    }
++    fprintf(stderr, "FINDTEST: %d calls, %d differ\n", calls, bad);
++}
++#endif
+diff --git a/vita/build.mk b/vita/build.mk
+index 2bd9456..f79a6fb 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v052$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v053$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index a243af9..0aa0012 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -179,6 +179,8 @@ static void log_start(void) {
+              ? sceKernelCreateThread("dq9_log", log_main, 0x10000100 + 24, 16 * 1024, 0, 0, NULL) : -1;
+     log_thread = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? t : -1;
+ }
++uint64_t vita_now_us(void) { return sceKernelGetSystemTimeWide(); }
++unsigned g_vita_irq_n, g_vita_irq_us;
+ void vita_log(const char* fmt, ...) {
+     if (log_fd < 0) return;
+     char line[512];
+@@ -228,7 +230,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.52, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.53, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -700,9 +702,10 @@ static int item_cmp(const void* a, const void* b) { return strcmp(item_name(*(co
+ static unsigned menu_order(int* order) {
+     unsigned n = 0;
+     for (int id = M_LAYOUT; id <= M_RES; ++id) order[n++] = id;      /* v039: Resolution fixed 5th */
++    order[n++] = M_PROF;                                            /* v053: Game profile 6th */
+     unsigned first = n;
+     for (int id = M_RES + 1; id < M_COUNT; ++id)
+-        if (id != M_RENDERER || gpu_ready) order[n++] = id;
++        if (id != M_PROF && (id != M_RENDERER || gpu_ready)) order[n++] = id;
+     qsort(order + first, n - first, sizeof *order, item_cmp);
+     return n;
+ }
+@@ -801,19 +804,32 @@ static void rear_touch(void) {
+     static int down, x0, y0, x1, y1;
+     static uint64_t t0;
+     if (!g_vita_rear_layout || rear_panel.maxAaX <= rear_panel.minAaX) { down = 0; return; }
+-    SceTouchData d;
+-    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &d, 1) <= 0) return;
+-    uint64_t now = sceKernelGetSystemTimeWide();
+-    if (d.reportNum > 0) {
+-        if (!down) { down = 1; t0 = now; x0 = x1 = d.report[0].x; y0 = y1 = d.report[0].y; }
+-        else { x1 = d.report[0].x; y1 = d.report[0].y; }
+-        return;
+-    }
+-    if (!down) return;
+-    down = 0;
+-    int span = rear_panel.maxAaX - rear_panel.minAaX;
++    /* v053: every buffered sample since the last frame (a quick tap between two emulated
++     * frames was missed), and a little more time and movement allowed */
++    static SceTouchData buf[16];
++    static uint64_t last_ts;
++    int got = sceTouchPeek(SCE_TOUCH_PORT_BACK, buf, 16);
++    if (got <= 0) return;
++    if (got > 16) got = 16;
++    for (int i = 1; i < got; ++i)                      /* oldest first */
++        for (int j = i; j > 0 && buf[j - 1].timeStamp > buf[j].timeStamp; --j) {
++            SceTouchData t = buf[j]; buf[j] = buf[j - 1]; buf[j - 1] = t;
++        }
++    int released = 0, span = rear_panel.maxAaX - rear_panel.minAaX;
++    uint64_t up_t = 0;
++    for (int i = 0; i < got && !released; ++i) {
++        const SceTouchData* d = &buf[i];
++        if (d->timeStamp && d->timeStamp <= last_ts) continue;
++        if (d->timeStamp) last_ts = d->timeStamp;
++        uint64_t now = d->timeStamp ? d->timeStamp : sceKernelGetSystemTimeWide();
++        if (d->reportNum > 0) {
++            if (!down) { down = 1; t0 = now; x0 = x1 = d->report[0].x; y0 = y1 = d->report[0].y; }
++            else { x1 = d->report[0].x; y1 = d->report[0].y; }
++        } else if (down) { down = 0; released = 1; up_t = now; }
++    }
++    if (!released) return;
+     int moved = abs(x1 - x0) + abs(y1 - y0);
+-    if (now - t0 > 400000 || moved * 8 > span) return;
++    if (up_t - t0 > 600000 || moved * 5 > span) return;
+     int left = x0 < rear_panel.minAaX + span / 2;
+     layout = cycle(layout, LAYOUT_COUNT, left);
+     ++layout_changes_by_rear;
+@@ -962,10 +978,13 @@ void frontend_frame(void) {
+     if (start) { extern int g_vita_video_recomp; extern unsigned g_vita_video_calls, g_vita_video_us;
+         vita_log("v051 recompiled video decoder %d: %u calls, %u us (since the last report)\n", g_vita_video_recomp, g_vita_video_calls, g_vita_video_us);
+         g_vita_video_calls = g_vita_video_us = 0;
+-        extern int g_vita_native_hot, g_vita_gx_block; extern unsigned g_vita_native_hot_n[2], g_vita_gx_block_words;
++        extern int g_vita_native_hot, g_vita_gx_block; extern unsigned g_vita_native_hot_n[3], g_vita_gx_block_words, g_vita_gx_block_us;
+         vita_log("v052 native hot functions %d: glyph draws %u, memcmp %u; GXFIFO DMA in one go %d: %u words (since the last report)\n",
+                  g_vita_native_hot, g_vita_native_hot_n[0], g_vita_native_hot_n[1], g_vita_gx_block, g_vita_gx_block_words);
+-        g_vita_native_hot_n[0] = g_vita_native_hot_n[1] = g_vita_gx_block_words = 0; }
++        vita_log("v053 table searches native: %u; GXFIFO DMA blocks %u us; ARM9 interrupt handlers: %u, %u us (since the last report)\n",
++                 g_vita_native_hot_n[2], g_vita_gx_block_us, g_vita_irq_n, g_vita_irq_us);
++        g_vita_native_hot_n[0] = g_vita_native_hot_n[1] = g_vita_native_hot_n[2] = g_vita_gx_block_words = g_vita_gx_block_us = 0;
++        g_vita_irq_n = g_vita_irq_us = 0; }
+     if (start) vita_log("v050 log in the background %d: %u lines dropped (buffer full)\n", g_vita_log_async, log_dropped);
+     if (start)
+     {   vita_log("Frontend: audio %u us, presentation %u us, GPU 3D %d; v043 60 fps hold: %u sleeps, %u us (since the last report)\n",
+diff --git a/vita/gpu.c b/vita/gpu.c
+index 9e377fd..c38efe7 100644
+--- a/vita/gpu.c
++++ b/vita/gpu.c
+@@ -589,8 +589,14 @@ static Texture* least_recent(void) {
+     return oldest;
+ }
+ 
++static int tex_smooth_seen = -1;
+ static Texture* texture_for(uint32_t image, uint32_t palette) {
+     const uint32_t key = image & ~0x000f0000u;
++    if (tex_smooth_seen != g_vita_smooth_textures) {      /* v053: decode again (edge colours) */
++        if (tex_smooth_seen >= 0)
++            for (unsigned i = 0; i < TEX_SLOTS; ++i) if (textures[i].id) drop_texture(&textures[i]);
++        tex_smooth_seen = g_vita_smooth_textures;
++    }
+     Texture* found = NULL;
+     for (unsigned i = 0; i < TEX_SLOTS; ++i) {
+         if (textures[i].id && textures[i].image == key && textures[i].palette == palette) {
+@@ -621,6 +627,26 @@ static Texture* texture_for(uint32_t image, uint32_t palette) {
+     }
+     gpu3d_decode_texture(key, palette, decoded);
+     ++g_vita_3d_decodes;
++    if (g_vita_smooth_textures) {
++        /* v053: with "Smooth 3D textures" the GPU mixes each texel with its neighbours, the
++         * transparent ones included: their colour (often a pink or black key colour) leaked
++         * round the edges (pink outlines on letters in battle). Each transparent texel next to
++         * an opaque one now takes their average colour (its alpha stays 0). */
++        for (int y = 0; y < h; ++y)
++            for (int x = 0; x < w; ++x) {
++                uint8_t* p = decoded + 4 * (y * w + x);
++                if (p[3]) continue;
++                unsigned r = 0, g = 0, bl = 0, n = 0;
++                const int dx[4] = {-1, 1, 0, 0}, dy[4] = {0, 0, -1, 1};
++                for (int k = 0; k < 4; ++k) {
++                    int xx = x + dx[k], yy = y + dy[k];
++                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
++                    const uint8_t* q = decoded + 4 * (yy * w + xx);
++                    if (q[3]) { r += q[0]; g += q[1]; bl += q[2]; ++n; }
++                }
++                if (n) { p[0] = (uint8_t)(r / n); p[1] = (uint8_t)(g / n); p[2] = (uint8_t)(bl / n); }
++            }
++    }
+     int partial = 0;
+     for (unsigned i = 3; i < bytes; i += 4) {
+         if (decoded[i] && decoded[i] < 255) { partial = 1; break; }
+diff --git a/wrap.txt b/wrap.txt
+index 5d14f7f..ca59da9 100644
+--- a/wrap.txt
++++ b/wrap.txt
+@@ -84,3 +84,7 @@ main 020c3030 vec_dist
+ main 0204e1c8 glyph_blit4
+ # memcmp, a byte at a time.
+ main 02001aec memcmp8
++# v053: three linear searches of one table list (character creation)
++main 020424e4 find_named_index
++main 0204254c find_named
++main 020425e4 find_key16

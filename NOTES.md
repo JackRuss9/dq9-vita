@@ -1049,6 +1049,21 @@ finish" hasta 16 % en el campo: el worker 2D comparte el núcleo 1 con el hilo d
   `sceKernelChangeThreadCpuAffinityMask` al cambiarlo.
 - Log "v052 native hot functions / GXFIFO DMA in one go", "v052 3D render thread on core".
 
+## v053: creación de personaje, bordes de texturas suavizadas, toque trasero
+
+- Log v052: en la creación de personaje (33–40 fps) tres búsquedas lineales sobre una lista de tablas
+  (USA 020424e4 / 0204254c / 020425e4, EUR +0x10) llegaban al 13 % + otros. Ahora son nativas
+  (`wrap_find_named_index`, `wrap_find_named`, `wrap_find_key16` en `runtime/native_hot.c`), bajo el mismo
+  interruptor "Native hot functions". Prueba en PC (`DQIX_FINDTEST`): 1111 llamadas, 0 diferencias.
+- "Smooth 3D textures": los texels transparentes toman el RGB medio de sus vecinos opacos (alpha bleed), así
+  el filtro bilineal ya no mezcla el color "clave" (rojo/rosa) en los bordes de las letras. Cambiar la opción
+  descarta la caché de texturas.
+- Medición: tiempo de los manejadores de IRQ del ARM9 y de los bloques GXFIFO por DMA (línea "v053" del log),
+  para separar el coste de DisableIRQ/ConfigureDMATransferAtomic.
+- "Game profile (log)" pasa a estar arriba del menú (6º, tras Resolution).
+- Toque trasero: se leen todas las muestras guardadas desde el último frame (un toque rápido entre dos
+  frames se perdía) y se permite 600 ms y algo más de movimiento.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
