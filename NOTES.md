@@ -1302,6 +1302,14 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - "2D lines on geometry core" queda apagado para todos y fuera del menú. Para recuperarlo, la memoria temporal tiene que ser por hilo (índice 2 para el hilo que ayuda) y g_tx/g_3d_line32 tienen que ser seguros.
 - El guardado de math y la copia de ficheros nativos de v066 se mantienen.
 
+## v068: preparación de polígonos compartida
+
+- Log v067 con cuatro personajes en el grupo: 88 de 202 informes por debajo de 56 fps (el 39 %). Las peores caídas, de 31 a 37 fps, son en el mapa y en el pueblo. En ellas el hilo del juego reparte su tiempo así: código del juego 53–61 %, espera al 2D en VBlank 15–17 % (hilo 2D ocupado 64–73 %), espera a la geometría 5–11 %, línea 215 5–9 %. El núcleo de geometría está al 44–55 %.
+- Causa de la espera al 2D: el hilo de preparación de polígonos (v063) tenía más prioridad que el hilo 2D en su mismo núcleo y le quitaba tiempo.
+- Ahora la preparación va con un candado (`ps_lock`) y una posición compartida (`ps_rc`). Prepara quien tenga el candado, siempre en orden: el núcleo de geometría cuando no tiene trabajo propio (32 registros por turno), el hilo de preparación (ahora con MENOS prioridad que el 2D) y el hilo del juego en VBlank en lugar de esperar.
+- Log v068: polígonos preparados por cada uno.
+- Lo que queda es código del juego, sobre todo el dibujo de modelos (MaterialBindProc, matrices de huesos, intérprete de comandos de render, ~20–25 % del hilo del juego). Es el siguiente candidato si hace falta.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
