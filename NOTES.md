@@ -1244,6 +1244,15 @@ Cambios:
 - Panel trasero: seguimiento por dedo (id); un dedo apoyado ya no bloquea los toques. Los toques descartados se registran en el log con su motivo.
 - Log v060: aciertos y fallos de la caché de ROM, lecturas anticipadas, us leyendo la ROM, imágenes suavizadas, restauraciones de math; desglose de "VBlank: 3D" y "line 215 3D" (espera a geometría, ordenación, construcción del fotograma GPU).
 
+## v061: sin lista 4:3 en panorámico, cola de geometría empaquetada, menú más grande
+
+- Log v060 en el mapa del mundo (~32 fps): el núcleo de geometría al 71 %, la mitad en polígonos, y el hilo del juego esperándolo en VBlank un 26 % de su tiempo (2,46 s de cada informe). 8,3 M de palabras de geometría por informe (3 veces el pueblo).
+- Cada polígono se recortaba y preparaba dos veces: para la imagen panorámica y para la 4:3 del DS. Ahora, en panorámico con renderizador GPU, de la 4:3 solo se guarda un registro (vértices y estado), y la lista se construye desde él cuando hace falta: fotograma no panorámico o mixto, escena plana dibujada en 4:3, o captura de pantalla dibujada en la CPU (`gpu3d_capture_needs_3d`). Tras una reconstrucción se vuelve a construir siempre durante 120 o 600 fotogramas. Opción "4:3 polygons only when needed".
+- Cola de geometría empaquetada: una entrada marcador y dos palabras FIFO por entrada (la mitad de bytes entre núcleos). Opción "Packed geometry queue".
+- Menú: Smooth 3D textures, Smooth movies, Small screen at half rate, Frame skip y Rear touch pasan a Advanced; letra 25 px, filas de 31 px, panel de 912 px.
+- Log v061: polígonos sin preparar, listas reconstruidas, bloques empaquetados, y en qué pantalla y a qué ancho se suaviza el vídeo.
+- Host: `normal_polygon` separado de `submit_polygon_`; partida guardada y fotogramas idénticos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
