@@ -1108,6 +1108,53 @@ Cambios:
 - **Log:** líneas `v054 save in background ...` y `v054 2D on two cores ...`.
 - **Ajustes:** versión 54, 4 campos nuevos.
 
+## v055: VRAM copy-on-write, polígonos más rápidos, temporizadores, lecturas de cartucho al instante
+
+Log de la v054 (unos 22000 fotogramas, partida en marcha):
+- El hilo del juego sigue al 100 % (sin "60 fps hold"). El hilo de render 3D dibuja 0.3-1 s cada
+  ~7 s: la GPU va sobrada.
+- Con "2D on two cores" desactivado, las esperas a VRAM salen como `DisableIRQInterrupts` /
+  `ConfigureDMATransferSafeAtomic+0x18` (10-21 %). Son la protección de la v054: 100-150 esperas
+  por informe y 0.3-1.4 s, porque el juego escribe VRAM por DMA justo en el VBlank. El aplazamiento
+  del 2D no ganaba nada.
+- Con "2D on two cores" activado y una pantalla oculta (hidden engine 1), "frozen palettes/OAM"
+  marca 0.6-2.3 s y "VBlank: 2D finish" un 15-33 %. Las líneas iban partidas igualmente, y el hilo
+  B (prioridad baja en el núcleo 3, con el sonido al ~45 %) tardaba en pasarlas.
+- `SendQueuedDataToGeometryFifo` + `SubmitCommandToGeometryFifo` suman un ~13 %, que es el tiempo
+  de alimentar la cola de geometría (bloques GXFIFO de 0.4-0.56 s por informe).
+- "VBlank: 3D" + "line 215 3D" suman un 10-35 %, esperando al hilo de geometría (ocupado 2.6-5 s de
+  cada 7 s).
+- "timers" está en un 4-5 %, `SendGamecardBusCommand` en un 10-12 % durante las cargas, y las
+  copias de matrices `func_020ca578` / `020ca538` en un ~2.4 %.
+
+Cambios:
+- **2D VRAM COPY-ON-WRITE:** con la protección activa, la primera escritura a un trozo de 16 KB
+  de VRAM que lean los motores 2D lo copia antes. El trozo se elige por banco: habilitado, MST no
+  LCDC, ni textura/paleta de textura, ni ARM7. El dibujo lee la copia (`vx()` en todos los
+  punteros a VRAM del render). Tras publicar la copia se espera a que cada hilo empiece una línea
+  (`frz_epoch_wait`). Solo VRAMCNT sigue esperando.
+- **2D en dos núcleos:** las líneas solo se parten si se ven las dos pantallas.
+- **FASTER POLYGON SETUP:**
+  - Las divisiones de 64 bits (sin divisor entero en el A9) pasan a doble precisión si
+    |a|,|b| < 2^52. El cociente truncado es el mismo: la distancia al entero es ≥ 1/|a|. Prueba
+    aparte: 3·10^8 casos, 0 diferencias. En PC (`DQIX_GXFAST=1`), las imágenes son idénticas.
+  - Los polígonos enteros dentro de la vista no se recortan.
+  - Además, un tope en `clip_plane` para no pasar de 10 vértices.
+- **NATIVE MATRIX COPIES** (`wrap_mtx_copy64`/`48`):
+  - 020ca578 copia 64 bytes y 020ca538 copia 36 (3x3).
+  - En PC (`DQIX_MTXCMP=1`): 100000 + 20000 copias con 0 diferencias.
+  - La matriz de recorte de la sombra se guarda con las dos matrices de las que sale. Antes,
+    cada una de las 16 palabras la volvía a multiplicar entera.
+- **Listas por CPU en bloques:** `wrap_gx_send` usa `gx_write_fifo_block`.
+- **FAST TIMERS:**
+  - La próxima desbordada se guarda con el estado del que sale, así que cada línea solo compara.
+  - El preescalado pasa a ser un desplazamiento.
+  - En PC, imágenes y partida guardada idénticas.
+- **INSTANT CARD READS:** como en DeSmuME. En PC la partida carga y juega igual.
+- **Perfil:** línea "v055 geometry thread" con lo que hace el hilo de geometría (matrices,
+  vértices, polígonos, luz, otros, cola).
+- **Ajustes:** versión 55, 5 campos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
