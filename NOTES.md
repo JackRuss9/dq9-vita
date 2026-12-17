@@ -1028,6 +1028,27 @@ su sitio -> `dispatch_call` no lo encuentra -> **intérprete**. Era el 66 % del 
 - Opción "Recompiled video decoder" (On; Off = intérprete). Log "v051 recompiled video
   decoder: calls, us".
 
+## v052: funciones calientes nativas, DMA al GXFIFO en bloque, hilo 3D al núcleo 3
+
+Log de v051 (partida nueva hasta bajar del cielo, perfil activado, 238 informes): el vídeo ya
+va a 60 (decodificador recompilado, ~60 llamadas/informe). Media de funciones ARM9 (% de todas
+las muestras): DisableIRQInterrupts 8,3 (en realidad lo que sigue tras ella: sitio
+ConfigureDMATransferAtomic+0x18 6,9 = DMA de listas al GXFIFO, y el manejador IRQ GXFIFO),
+SubmitCommandToGeometryFifo 4,3, func_0204e1d8 3,4 (hasta 11 % con texto), SendGamecardBus
+2,4 (cargas), func_020ca578 1,6, memcmp 02001aec 0,65 (hasta 19 % en cargas). "VBlank: 2D
+finish" hasta 16 % en el campo: el worker 2D comparte el núcleo 1 con el hilo de render 3D.
+
+- "Native hot functions" (On, runtime/native_hot.c, wrap.txt): func_0204e1c8 USA / 0204e1d8
+  EUR (dibuja un glifo, 2 píxeles por byte, en un lienzo 4 bpp por tiles) y memcmp 02001aec.
+  Verificado en PC: glifo 5000 casos aleatorios (recorte, coordenadas negativas) idénticos al
+  código del juego; memcmp 13000 llamadas en el arranque, igual resultado (1 diferencia de RAM
+  por una IRQ durante el original).
+- "GXFIFO DMA in one go" (On): `gx_write_fifo_block` (shadow + cola del worker en un bucle,
+  una publicación al final) en lugar de gx_write palabra a palabra.
+- "3D render thread on core 3" (On): afinidad 0x80000 (por debajo del worker de sonido);
+  `sceKernelChangeThreadCpuAffinityMask` al cambiarlo.
+- Log "v052 native hot functions / GXFIFO DMA in one go", "v052 3D render thread on core".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
