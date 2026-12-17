@@ -1310,6 +1310,11 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Log v068: polígonos preparados por cada uno.
 - Lo que queda es código del juego, sobre todo el dibujo de modelos (MaterialBindProc, matrices de huesos, intérprete de comandos de render, ~20–25 % del hilo del juego). Es el siguiente candidato si hace falta.
 
+## v069: el hilo 2D prepara polígonos cuando no tiene líneas
+
+- Log v068: "VBlank: 2D finish" baja del 15–17 % al 6–8 %, pero "VBlank: 3D" sube al 7–16 % y la media queda en 52,7 fps. El hilo de preparación, con poca prioridad, casi no llegaba a ejecutarse: el hilo 2D espera activamente unos 2 ms antes de dormir. El trabajo se acumulaba hasta VBlank y lo acababa haciendo el hilo del juego.
+- Ahora el propio hilo 2D, cuando no tiene líneas que dibujar, prepara polígonos de 16 en 16 (`vita_ps_help2`). El núcleo de geometría sigue ayudando de 32 en 32, y el juego solo hace lo que quede en VBlank.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
