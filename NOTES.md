@@ -1169,6 +1169,41 @@ Lo pide el usuario, como el "WIDESCREEN 16:9" de SM64DS.
 - **Toque:** dentro de la pantalla pequeña superior no cuenta como toque en la táctil grande.
 - **Ajustes:** versión 56, campo `small_corner`.
 
+## v057: motor 2D B en el hilo de geometría, pantalla pequeña a media velocidad
+
+Log de la v055: el usuario dice que va más lenta y que el sonido (también el del vídeo de la
+introducción) se oye más lento.
+- **Causa:** con las dos pantallas visibles (vídeo de la intro, luego "Large touch screen",
+  hidden engine -1) "2D on two cores" partía las líneas. El hilo B, en el núcleo 3 detrás del
+  trabajador de sonido (3-6 s ocupado por informe), tardó 3-5.5 s por informe en dibujar la
+  pantalla de abajo.
+  - El juego lo esperaba: "frozen palettes/OAM" 1-2 s, "still waited a frame later" 1.7-3.7 s y
+    "VBlank: 2D finish" 40-66 %.
+  - Las copias de VRAM salían a ~2 ms cada una por la misma espera.
+  - Bajó a 30-35 fps. "Sound at real speed" estira el audio (stretch 1.7-2.0), de ahí que se oiga
+    lento.
+  - En la v054 se jugaba casi siempre con una sola pantalla, así que no se notaba.
+- **Lo que sí funcionó:**
+  - "timers" pasa del 4-6 % al 0.8-1 %.
+  - El hilo de geometría está ocupado un 25 %: polígonos 45-58 %, cola ~20 %, vértices ~17 %.
+- **Fase del 2D:** el hilo B escribía la misma variable de fase, así que la "rest of the line" del
+  2D salía falseada.
+
+Cambios:
+- **"2D engine B on":** Off / Geometry core (por defecto) / Core 3 thread.
+  - Las líneas partidas van a una cola propia (`s_bq`, `s_b_posted`, `s_done_b`) y cada línea
+    dice quién la dibuja.
+  - El hilo de geometría la vacía cuando no tiene geometría (`vita_2d_b_work(1)` en el reposo de
+    `gx_worker`).
+  - Solo se parte si el hilo de geometría ya funciona.
+- **SMALL SCREEN AT HALF RATE** (por defecto activado): en las disposiciones con una pantalla
+  pequeña (campo `minor`), su motor se dibuja en uno de cada dos fotogramas dibujados
+  (`s_frame_hidden`). Los otros conservan la imagen anterior.
+- **Fases 2D por motor** (`g_vita_2d_phase_e[2]`): el perfil da una línea por motor.
+- **Log:** línea `v057 2D engine B on ...`.
+- **Ajustes:** versión 57.
+- **Incluye** las disposiciones 16:9 de la v056.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

@@ -1,0 +1,444 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index b136cab..11a0970 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -612,15 +612,15 @@ static inline void put_zero_line(uint32_t* out, int eng, unsigned layer, int y)
+     memset(out, 0, 256 * sizeof *out);
+     g_vita_layer_dirty[eng] |= 1u << layer;
+ }
+-extern volatile int g_vita_2d_phase;
++extern volatile int g_vita_2d_phase_e[2];
+ static inline void put_line(uint32_t* out, const uint32_t* line, int eng, unsigned layer, int y) {
+-    g_vita_2d_phase = 5;
++    g_vita_2d_phase_e[eng] = 5;
+     if (g_vita_line_marks >= 2) {
+         uint32_t h1, h2;
+         if (g_vita_line_marks == 3) line_hash_neon(line, &h1, &h2);
+         else line_hash_scalar(line, &h1, &h2);
+         uint32_t* h = s_line_hash[eng][layer][y];
+-        g_vita_2d_phase = 4;
++        g_vita_2d_phase_e[eng] = 4;
+         if (h[0] == h1 && h[1] == h2) return;
+         h[0] = h1; h[1] = h2;
+         memcpy(out, line, 256 * sizeof *out);
+@@ -844,8 +844,8 @@ static void emit_gpu_layers(Engine* e, int eng, int y, const BgLine bg[4], const
+ 
+ /* v025: what the 2D drawing is doing, sampled by the game profile (vita/prof.c):
+  * 0 idle, 1 BGs, 2 sprites, 3 windows, 4 layer output, 5 line hash, 6 rest of the line. */
+-volatile int g_vita_2d_phase;
+-#define PHASE(n) (g_vita_2d_phase = (n))
++volatile int g_vita_2d_phase_e[2];          /* v057: one per engine (the engines can be drawn by two threads) */
++#define PHASE(n) (g_vita_2d_phase_e[eng] = (n))
+ static void compose_line(Engine* e, int eng, int y, uint32_t disp, uint32_t* line6, uint32_t* dst, uint16_t mb) {
+     PHASE(1);
+ 
+@@ -1227,23 +1227,36 @@ unsigned g_vita_2d_wait_us, g_vita_2d_lines;
+ /* v023: the worker's own time spent drawing (us, since the last report), and how often it slept. */
+ volatile unsigned g_vita_2d_busy_us, g_vita_2d_sleeps;
+ int g_vita_worker_spin = 1;   /* v023 WORKERS STAY AWAKE: spin ~2 ms with nothing to do before sleeping */
+-typedef struct { Engine e[2]; uint8_t io[2][0x70]; uint16_t pow; int y, hidden, two; } Line2d;
++typedef struct { Engine e[2]; uint8_t io[2][0x70]; uint16_t pow; int y, hidden, two; } Line2d;   /* two: who draws engine B (0: this thread) */
+ /* v030 ONLY THE SHOWN SCREEN: with "Solo superior"/"Solo inferior" the frontend names the
+  * engine whose screen is not shown (-1: both shown); its lines are not drawn (engine A
+  * still is while a display capture runs: the game reads that picture back) */
+ int g_vita_2d_hidden = -1;
+ unsigned g_vita_2d_hidden_lines;
++/* v057 SMALL SCREEN AT HALF RATE: in layouts with one screen small (Large top / touch screen, and
++ * their 16:9 versions) the frontend names its engine (g_vita_2d_small); with the setting on, its
++ * 2D is drawn on every other drawn frame (the other frames keep its last picture). s_frame_hidden:
++ * the engine not drawn this frame (-1: both drawn). */
++int g_vita_2d_small = -1, g_vita_2d_halfsmall = 1;
++unsigned g_vita_2d_half_skipped;
++static int s_frame_hidden = -1;
+ static Line2d s_jobs[192];
+ static atomic_uint s_posted, s_done, s_done_b;
+ static int s_worker_frame, s_worker_ready = -1;
+ 
+-/* v054 2D ON TWO CORES (g_vita_2d_two): engine B's half of every line goes to a second thread,
+- * on core 3 (sound and the 3D render thread use ~10 % of it), at a lower priority than both;
+- * the first draws engine A. A line is done when both have done it. Each line says whether it
+- * is split (the setting is taken at line 0, when nothing is pending). */
++/* v054 2D ON TWO CORES (g_vita_2d_two): engine B's half of a line goes to another thread and
++ * engine A's stays on the 2D thread; a line is done when both halves are. v057: 1 = the
++ * geometry thread draws it while it has no geometry to do (core 2, ~25 % busy in the v055 log;
++ * the core 3 thread of v054 sat behind the sound worker: 3-5 s a report for the bottom screen,
++ * and the game waited for it), 2 = the v054 thread on core 3. Split lines go into a queue of
++ * their own; each says which of the two takes it (the setting is taken at line 0, with the
++ * queue empty). */
+ int g_vita_2d_two = 1;
+ static int s_two_ready = -1, s_two_frame;
+ volatile unsigned g_vita_2d_busy_b_us;
++unsigned g_vita_2d_b_lines;
++static unsigned s_bq[192];                         /* job sequence numbers */
++static atomic_uint s_b_posted;
+ /* v054 FROZEN PALETTES AND OAM (with "2D finishes during the next frame"): the lines still
+  * being drawn when the next frame starts read the palettes and OAM as they were at the VBlank
+  * (copies), and the first write to VRAM or to a VRAM bank's mapping waits for those lines.
+@@ -1283,32 +1296,39 @@ static int worker_main(SceSize size, void* arg) {
+         line_view(j, 0, j->two ? 0 : 1, &s_seen_a);
+         for (int eng = 0; eng < (j->two ? 1 : 2); eng++) {
+             if (eng == j->hidden) continue;
+-            g_vita_2d_phase = 6; render_engine_line(&j->e[eng], eng, j->y, j->pow);
++            g_vita_2d_phase_e[eng] = 6; render_engine_line(&j->e[eng], eng, j->y, j->pow);
++            g_vita_2d_phase_e[eng] = 0;
+         }
+-        g_vita_2d_phase = 0;
+         atomic_store_explicit(&s_done, ++done, memory_order_release);
+         g_vita_2d_busy_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+     }
+     return 0;
+ }
+-static unsigned s_b_start;
+-static unsigned s_b_need;                         /* (game thread) engine B's thread must have passed this job */
++/* engine B's half of the next split line, if this one takes it (who: 1 geometry thread, 2 core 3
++ * thread); 1 if it drew one */
++int vita_2d_b_work(int who) {
++    unsigned n = atomic_load_explicit(&s_done_b, memory_order_relaxed);
++    if (n == atomic_load_explicit(&s_b_posted, memory_order_acquire)) return 0;
++    Line2d* j = &s_jobs[s_bq[n % 192] % 192];
++    if (j->two != who) return 0;
++    uint64_t t0 = sceKernelGetSystemTimeWide();
++    line_view(j, 1, 1, &s_seen_b);
++    g_vita_2d_phase_e[1] = 6;
++    render_engine_line(&j->e[1], 1, j->y, j->pow);
++    g_vita_2d_phase_e[1] = 0;
++    g_vita_2d_busy_b_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
++    ++g_vita_2d_b_lines;
++    atomic_store_explicit(&s_done_b, n + 1, memory_order_release);
++    return 1;
++}
+ static int worker_b_main(SceSize size, void* arg) {
+     (void)size; (void)arg;
+-    unsigned done = s_b_start, idle = 0;
++    unsigned idle = 0;
+     uint64_t idle_since = 0;
+     for (;;) {
+-        if (done == atomic_load_explicit(&s_posted, memory_order_acquire)) { worker_idle(&idle, &idle_since); continue; }
++        if (!vita_2d_b_work(2)) { worker_idle(&idle, &idle_since); continue; }
+         idle = 0;
+         idle_since = 0;
+-        Line2d* j = &s_jobs[done % 192];
+-        if (j->two && j->hidden != 1) {
+-            uint64_t t0 = sceKernelGetSystemTimeWide();
+-            line_view(j, 1, 1, &s_seen_b);
+-            render_engine_line(&j->e[1], 1, j->y, j->pow);
+-            g_vita_2d_busy_b_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+-        } else atomic_store_explicit(&s_seen_b, atomic_load_explicit(&s_frz_epoch, memory_order_acquire), memory_order_release);
+-        atomic_store_explicit(&s_done_b, ++done, memory_order_release);
+     }
+     return 0;
+ }
+@@ -1321,25 +1341,21 @@ static int worker_start(void) {
+     g_vita_2d_thread = t;
+     s_worker_ready = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0;
+     vita_log("v016 2D worker: %s (%08x)\n", s_worker_ready ? "running" : "unavailable", (unsigned)t);
+-    if (s_worker_ready) {                         /* v054: engine B's thread (it follows every line, split or not) */
+-        s_b_start = s_b_need = atomic_load(&s_posted);
+-        atomic_store(&s_done_b, s_b_start);
++    if (s_worker_ready) {                         /* v054: engine B's thread on core 3 (setting 2) */
+         SceUID tb = sceKernelCreateThread("dq9_2db", worker_b_main, 0x10000100 + 30, 256 * 1024, 0, 0x80000 /* core 3 */, NULL);
+         s_two_ready = tb >= 0 && sceKernelStartThread(tb, 0, NULL) >= 0;
+         vita_log("v054 2D engine B worker on core 3: %s (%08x)\n", s_two_ready ? "running" : "unavailable", (unsigned)tb);
+     }
+     return s_worker_ready;
+ }
+-/* both threads have done every posted line (engine B's counts only while it runs) */
+-static inline int b_done(void) { return (int)(atomic_load_explicit(&s_done_b, memory_order_acquire) - s_b_need) >= 0; }
++/* every split line's engine B half is done */
++static inline int b_done(void) { return atomic_load_explicit(&s_done_b, memory_order_acquire) == atomic_load_explicit(&s_b_posted, memory_order_relaxed); }
+ static inline int lines_done(unsigned posted) {
+     return atomic_load_explicit(&s_done, memory_order_acquire) == posted && b_done();
+ }
+ 
+ static void worker_post(int line, uint16_t pow) {
+     unsigned seq = atomic_load_explicit(&s_posted, memory_order_relaxed);
+-    if (s_two_ready == 1)                            /* (engine B's thread still on this slot: only if it was starved) */
+-        while ((int)(seq - atomic_load_explicit(&s_done_b, memory_order_acquire)) >= 192) {}
+     Line2d* j = &s_jobs[seq % 192];
+     for (int eng = 0; eng < 2; eng++) {
+         j->e[eng] = g_eng[eng];
+@@ -1348,9 +1364,13 @@ static void worker_post(int line, uint16_t pow) {
+     }
+     j->pow = pow;
+     j->y = line;
+-    j->hidden = g_vita_2d_hidden;
++    j->hidden = s_frame_hidden;
+     j->two = s_two_frame;
+-    if (j->two) s_b_need = seq + 1;
++    if (j->two) {                                    /* v057: into engine B's queue */
++        unsigned b = atomic_load_explicit(&s_b_posted, memory_order_relaxed);
++        s_bq[b % 192] = seq;
++        atomic_store_explicit(&s_b_posted, b + 1, memory_order_release);
++    }
+     if (j->hidden >= 0) ++g_vita_2d_hidden_lines;
+     atomic_store_explicit(&s_posted, seq + 1, memory_order_release);
+ }
+@@ -1478,7 +1498,14 @@ void gpu_render_line_(int line) {
+             ++g_vita_2d_defer_drop;
+         }
+         s_worker_frame = g_vita_frame_drawn && g_vita_2d_worker && g_vita_layer_frame && !g_cap_active && worker_start();
+-        s_two_frame = s_worker_frame && g_vita_2d_two && s_two_ready == 1 && !g_tx_active && g_vita_2d_hidden < 0;   /* v054 (v055: both screens shown) */
++        s_frame_hidden = g_vita_2d_hidden;
++        if (s_frame_hidden < 0 && g_vita_frame_drawn && g_vita_2d_halfsmall && g_vita_2d_small >= 0 && !g_cap_active) {
++            static unsigned drawn_n;
++            if (++drawn_n & 1) { s_frame_hidden = g_vita_2d_small; ++g_vita_2d_half_skipped; }
++        }
++        {   int vita_gx_worker_ok(void);                 /* v054 (v055: both screens shown; v057: who draws engine B) */
++            int who = g_vita_2d_two == 1 ? (vita_gx_worker_ok() ? 1 : 0) : g_vita_2d_two == 2 && s_two_ready == 1 ? 2 : 0;
++            s_two_frame = s_worker_frame && !g_tx_active && s_frame_hidden < 0 ? who : 0; }
+ #endif
+     }
+     int draw = !draw_skipped();
+@@ -1500,7 +1527,7 @@ void gpu_render_line_(int line) {
+     for (int eng = 0; eng < 2; eng++) {
+         line_regs_pre(eng, line);
+ #ifdef __vita__
+-        if (draw && eng == g_vita_2d_hidden && !(eng == 0 && g_cap_active)) { ++g_vita_2d_hidden_lines; draw = 0; line_regs_post(eng, line); draw = 1; continue; }
++        if (draw && eng == s_frame_hidden && !(eng == 0 && g_cap_active)) { ++g_vita_2d_hidden_lines; draw = 0; line_regs_post(eng, line); draw = 1; continue; }
+ #endif
+         if (draw) render_engine_line(&g_eng[eng], eng, line, pow);
+         line_regs_post(eng, line);
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 72d85cd..612c983 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1070,6 +1070,8 @@ static int gx_worker(SceSize size, void* arg) {
+         unsigned w = atomic_load_explicit(&gxq_w, memory_order_acquire);
+         if (r == w) {
+             GX_PHASE(0);
++            {   int vita_2d_b_work(int who);         /* v057: no geometry to do: engine B's 2D lines */
++                if (vita_2d_b_work(1)) { idle = 0; idle_since = 0; continue; } }
+             if (busy_from) { g_vita_gx_busy_us += (unsigned)(sceKernelGetSystemTimeWide() - busy_from); busy_from = 0; }
+             ++idle;
+             if (!g_vita_worker_spin) { if (idle > 4000) { sceKernelDelayThread(100); ++g_vita_gx_sleeps; } continue; }
+@@ -1094,6 +1096,7 @@ static int gx_worker(SceSize size, void* arg) {
+     return 0;
+ }
+ 
++int vita_gx_worker_ok(void) { return gx_worker_state == 1; }
+ void vita_gx_sync_r(int why) {
+     gxq_publish();
+     unsigned w = gxq_wl;
+diff --git a/vita/build.mk b/vita/build.mk
+index 395351a..5dfa1c8 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v056$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v057$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index b7d2237..1c4af88 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -29,18 +29,19 @@ static const struct {
+     const char* name;
+     Rect screens[2];
+     int small;            /* v056: the screen drawn small over the other (-1: none) */
++    int minor;            /* v057: the small screen (for "Small screen at half rate"; -1: none) */
+ } layouts[] = {
+-    {"Side by side", {{0, 92, 480, 360}, {480, 92, 480, 360}}, -1},
+-    {"Stacked", {{299, 0, 362, 272}, {299, 272, 362, 272}}, -1},
+-    {"Large top", {{0, 0, 725, 544}, {725, 0, 235, 176}}, -1},
+-    {"Large touch screen", {{0, 0, 235, 176}, {235, 0, 725, 544}}, -1},
+-    {"Top only", {{117, 0, 725, 544}, {0, 0, 0, 0}}, -1},
+-    {"Bottom only", {{0, 0, 0, 0}, {117, 0, 725, 544}}, -1},    /* v027 */
++    {"Side by side", {{0, 92, 480, 360}, {480, 92, 480, 360}}, -1, -1},
++    {"Stacked", {{299, 0, 362, 272}, {299, 272, 362, 272}}, -1, -1},
++    {"Large top", {{0, 0, 725, 544}, {725, 0, 235, 176}}, -1, 1},
++    {"Large touch screen", {{0, 0, 235, 176}, {235, 0, 725, 544}}, -1, 0},
++    {"Top only", {{117, 0, 725, 544}, {0, 0, 0, 0}}, -1, -1},
++    {"Bottom only", {{0, 0, 0, 0}, {117, 0, 725, 544}}, -1, -1},    /* v027 */
+     /* v056 (like SM64DS's WIDESCREEN 16:9): the large screen over the whole display in 16:9
+      * (its 3D wider; 2D alone stays 4:3 in the middle) and the other one small on top of it,
+      * in the corner chosen in the menu ("Small screen corner") */
+-    {"Large top 16:9", {{117, 0, 725, 544}, {0, 0, 195, 146}}, 1},
+-    {"Large touch screen 16:9", {{0, 0, 195, 146}, {117, 0, 725, 544}}, 0},
++    {"Large top 16:9", {{117, 0, 725, 544}, {0, 0, 195, 146}}, 1, 1},
++    {"Large touch screen 16:9", {{0, 0, 195, 146}, {117, 0, 725, 544}}, 0, 0},
+ };
+ static int small_corner;                 /* v056: 0 top right, 1 bottom right, 2 bottom left, 3 top left */
+ static const char* const corner_names[4] = { "Top right", "Bottom right", "Bottom left", "Top left" };
+@@ -73,7 +74,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_gpu_timing, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_gpu_timing, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, g_vita_2d_halfsmall;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -250,7 +251,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.56, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.57, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -286,9 +287,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1, nativehot = 1, gxblock = 1, r3dcore3 = 1, saveasync = 1, gxhle = 1, nmemcpy = 1, twod = 1, vramcow = 1, gxfast = 1, mtxnat = 1, ftimers = 1, cardinst = 1, smallpos = 0;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1, nativehot = 1, gxblock = 1, r3dcore3 = 1, saveasync = 1, gxhle = 1, nmemcpy = 1, twod = 1, vramcow = 1, gxfast = 1, mtxnat = 1, ftimers = 1, cardinst = 1, smallpos = 0, halfsmall = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc, &nativehot, &gxblock, &r3dcore3, &saveasync, &gxhle, &nmemcpy, &twod, &vramcow, &gxfast, &mtxnat, &ftimers, &cardinst, &smallpos);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc, &nativehot, &gxblock, &r3dcore3, &saveasync, &gxhle, &nmemcpy, &twod, &vramcow, &gxfast, &mtxnat, &ftimers, &cardinst, &smallpos, &halfsmall);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -342,6 +343,8 @@ static void load_settings(void) {
+     g_vita_fast_timers = ftimers != 0;
+     g_vita_card_instant = cardinst != 0;
+     small_corner = smallpos & 3;
++    g_vita_2d_halfsmall = halfsmall != 0;
++    g_vita_2d_two = twod < 0 || twod > 2 ? 1 : twod;
+     if (fields >= 2) {
+         g_vita_2d_worker = worker != 0;
+         skip_mode = (unsigned)skip < SKIP_MODES ? (unsigned)skip : 0;
+@@ -362,7 +365,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 56 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, small_corner);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 57 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, small_corner, g_vita_2d_halfsmall);
+     fclose(file);
+ }
+ 
+@@ -564,7 +567,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_VIDEORC, M_NATIVEHOT, M_GXBLOCK, M_R3DCORE3, M_SMALLPOS, M_SAVEASYNC, M_GXHLE, M_NMEMCPY, M_2DTWO, M_VRAMCOW, M_GXFAST, M_MTXNAT, M_FTIMERS, M_CARDINST, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_VIDEORC, M_NATIVEHOT, M_GXBLOCK, M_R3DCORE3, M_SMALLPOS, M_HALFSMALL, M_SAVEASYNC, M_GXHLE, M_NMEMCPY, M_2DTWO, M_VRAMCOW, M_GXFAST, M_MTXNAT, M_FTIMERS, M_CARDINST, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -620,10 +623,11 @@ static const char* item_name(int id) {
+     case M_GXBLOCK: return "GXFIFO DMA in one go";
+     case M_R3DCORE3: return "3D render thread on core 3";
+     case M_SMALLPOS: return "Small screen corner";
++    case M_HALFSMALL: return "Small screen at half rate";
+     case M_SAVEASYNC: return "Save file written in background";
+     case M_GXHLE: return "3D lists sent at once";
+     case M_NMEMCPY: return "Native memcpy";
+-    case M_2DTWO: return "2D on two cores";
++    case M_2DTWO: return "2D engine B on";
+     case M_VRAMCOW: return "2D VRAM copy-on-write";
+     case M_GXFAST: return "Faster polygon setup";
+     case M_MTXNAT: return "Native matrix copies";
+@@ -688,10 +692,11 @@ static const char* item_value(int id) {
+     case M_GXBLOCK: return on_off(g_vita_gx_block);
+     case M_R3DCORE3: return on_off(g_vita_r3d_core3);
+     case M_SMALLPOS: return corner_names[small_corner & 3];
++    case M_HALFSMALL: return on_off(g_vita_2d_halfsmall);
+     case M_SAVEASYNC: return on_off(g_vita_save_async);
+     case M_GXHLE: return on_off(g_vita_gx_hle);
+     case M_NMEMCPY: return on_off(g_vita_native_memcpy);
+-    case M_2DTWO: return on_off(g_vita_2d_two);
++    case M_2DTWO: return g_vita_2d_two == 1 ? "Geometry core" : g_vita_2d_two == 2 ? "Core 3 thread" : "Off";
+     case M_VRAMCOW: return on_off(g_vita_vram_cow);
+     case M_GXFAST: return on_off(g_vita_gx_fast);
+     case M_MTXNAT: return on_off(g_vita_mtx_native);
+@@ -755,11 +760,12 @@ static void item_change(int id, int left) {
+     case M_NATIVEHOT: g_vita_native_hot = !g_vita_native_hot; break;
+     case M_GXBLOCK: g_vita_gx_block = !g_vita_gx_block; break;
+     case M_R3DCORE3: g_vita_r3d_core3 = !g_vita_r3d_core3; break;
++    case M_HALFSMALL: g_vita_2d_halfsmall = !g_vita_2d_halfsmall; break;
+     case M_SMALLPOS: small_corner = (int)cycle((unsigned)small_corner, 4, left); clear_buffers = 3; break;
+     case M_SAVEASYNC: g_vita_save_async = !g_vita_save_async; break;
+     case M_GXHLE: g_vita_gx_hle = !g_vita_gx_hle; break;
+     case M_NMEMCPY: g_vita_native_memcpy = !g_vita_native_memcpy; break;
+-    case M_2DTWO: g_vita_2d_two = !g_vita_2d_two; break;
++    case M_2DTWO: g_vita_2d_two = (int)cycle((unsigned)g_vita_2d_two, 3, left); break;
+     case M_VRAMCOW: g_vita_vram_cow = !g_vita_vram_cow; break;
+     case M_GXFAST: g_vita_gx_fast = !g_vita_gx_fast; break;
+     case M_MTXNAT: g_vita_mtx_native = !g_vita_mtx_native; break;
+@@ -776,9 +782,10 @@ static unsigned menu_order(int* order) {
+     for (int id = M_LAYOUT; id <= M_RES; ++id) order[n++] = id;      /* v039: Resolution fixed 5th */
+     order[n++] = M_PROF;                                            /* v053: Game profile 6th */
+     order[n++] = M_SMALLPOS;                                        /* v056: the small screen's corner 7th */
++    order[n++] = M_HALFSMALL;                                       /* v057 */
+     unsigned first = n;
+     for (int id = M_RES + 1; id < M_COUNT; ++id)
+-        if (id != M_PROF && id != M_SMALLPOS && (id != M_RENDERER || gpu_ready)) order[n++] = id;
++        if (id != M_PROF && id != M_SMALLPOS && id != M_HALFSMALL && (id != M_RENDERER || gpu_ready)) order[n++] = id;
+     qsort(order + first, n - first, sizeof *order, item_cmp);
+     return n;
+ }
+@@ -946,6 +953,9 @@ void frontend_frame(void) {
+         int top_hidden = !screens_now()[0].w, bottom_hidden = !screens_now()[1].w;
+         int top_engine = g_vita_engine_a_on_top ? 0 : 1;
+         g_vita_2d_hidden = !only_shown ? -1 : top_hidden ? top_engine : bottom_hidden ? 1 - top_engine : -1;
++        extern int g_vita_2d_small;              /* v057: the small screen's engine */
++        int m = layouts[layout].minor;
++        g_vita_2d_small = m < 0 ? -1 : m == 0 ? top_engine : 1 - top_engine;
+     }
+     {   /* v030 SOUND AT REAL SPEED: real time per emulated frame (smoothed), nudged by how full the output is */
+         static uint64_t last; static float avg;
+@@ -1076,7 +1086,12 @@ void frontend_frame(void) {
+                  g_vita_mtx_native, g_vita_mtx_copies, g_vita_mtx_copies_fast, g_vita_clip_cached, g_vita_gx_send_block, g_vita_fast_timers,
+                  g_vita_card_instant, g_vita_card_reads, g_vita_card_bytes >> 10);
+         g_vita_cow_pages = g_vita_cow_us = g_vita_cow_skipped = g_vita_gx_noclip = g_vita_gx_clipped = g_vita_mtx_copies = g_vita_mtx_copies_fast = 0;
+-        g_vita_clip_cached = g_vita_gx_send_block = g_vita_card_reads = g_vita_card_bytes = 0; }
++        g_vita_clip_cached = g_vita_gx_send_block = g_vita_card_reads = g_vita_card_bytes = 0;
++        extern unsigned g_vita_2d_b_lines, g_vita_2d_half_skipped; extern int g_vita_2d_small;
++        vita_log("v057 2D engine B on %s: %u lines there (time: v054 line); small screen at half rate %d (engine %d): %u frames without it (since the last report)\n",
++                 g_vita_2d_two == 1 ? "the geometry core" : g_vita_2d_two == 2 ? "the core 3 thread" : "the 2D thread", g_vita_2d_b_lines,
++                 g_vita_2d_halfsmall, g_vita_2d_small, g_vita_2d_half_skipped);
++        g_vita_2d_b_lines = g_vita_2d_half_skipped = 0; }
+     if (start) vita_log("v050 log in the background %d: %u lines dropped (buffer full)\n", g_vita_log_async, log_dropped);
+     if (start)
+     {   vita_log("Frontend: audio %u us, presentation %u us, GPU 3D %d; v043 60 fps hold: %u sleeps, %u us (since the last report)\n",
+diff --git a/vita/prof.c b/vita/prof.c
+index 5c99135..7613325 100644
+--- a/vita/prof.c
++++ b/vita/prof.c
+@@ -14,8 +14,8 @@
+ 
+ extern unsigned g_vita_cur_fn, g_vita_cur_lr;
+ const char* recomp_func_containing(uint32_t addr, uint32_t* start);
+-extern volatile int g_vita_where, g_vita_2d_phase;
+-static volatile unsigned phase_hits[7], phase_total;
++extern volatile int g_vita_where, g_vita_2d_phase_e[2];
++static volatile unsigned phase_hits[2][7], phase_total;
+ static volatile unsigned gx_hits[7], gx_total;
+ static const char* const gx_names[7] = { "idle", "matrices", "vertices", "polygons (cull, clip, screen)", "lighting", "other commands", "queue" };
+ static const char* const phase_names[7] = { "idle", "BGs", "sprites", "windows", "layer output", "line hash", "rest of the line" };
+@@ -52,8 +52,11 @@ static int sample_thread(SceSize size, void* arg) {
+         { int sb = g_vita_sub; if (sb < 0 || sb > 15) sb = 15; ++sub_hits[sb]; }
+         if (where <= 1) count(where, a);
+         if (where == 0) count(2, lr & ~1u);
+-        int ph = g_vita_2d_phase;                                    /* v025: the 2D drawing thread too */
+-        if (ph >= 0 && ph < 7) { ++phase_hits[ph]; ++phase_total; }
++        for (int e = 0; e < 2; ++e) {                                 /* v025: the 2D drawing too (v057: per engine) */
++            int ph = g_vita_2d_phase_e[e];
++            if (ph >= 0 && ph < 7) ++phase_hits[e][ph];
++        }
++        ++phase_total;
+         { extern volatile int g_vita_gx_phase; int gp = g_vita_gx_phase;   /* v055: and the geometry thread */
+           if (gp >= 0 && gp < 7) { ++gx_hits[gp]; ++gx_total; } }
+         ++total;
+@@ -103,10 +106,11 @@ void vita_prof_frame(int report) {
+     top(2, 12, n);
+     memset(hits, 0, sizeof hits);
+     memset(addr_of, 0, sizeof addr_of);
+-    if (phase_total) {
+-        unsigned busy = phase_total - phase_hits[0];
+-        vita_log("  2D drawing thread: busy %.1f%% of the time; of that:", phase_total ? busy * 100.0 / phase_total : 0.0);
+-        for (int i = 1; i < 7; ++i) vita_log(" %s %.1f%%", phase_names[i], busy ? phase_hits[i] * 100.0 / busy : 0.0);
++    for (int e = 0; phase_total && e < 2; ++e) {
++        unsigned busy = phase_total - phase_hits[e][0];
++        vita_log("  2D engine %c (%s): drawn %.1f%% of the time; of that:", 'A' + e, e ? "the 2D thread or, split, the geometry/core 3 thread" : "the 2D thread",
++                 busy * 100.0 / phase_total);
++        for (int i = 1; i < 7; ++i) vita_log(" %s %.1f%%", phase_names[i], busy ? phase_hits[e][i] * 100.0 / busy : 0.0);
+         vita_log("\n");
+     }
+     if (gx_total) {
