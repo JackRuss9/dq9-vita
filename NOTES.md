@@ -1267,6 +1267,14 @@ Cambios:
 - Preparación de polígonos en un segundo núcleo: con la lista 4:3 registrada (v061), el núcleo de geometría solo culla y registra cada polígono. Un hilo en el núcleo del 2D, con más prioridad y dormido cuando no tiene trabajo (semáforo y espera activa de 60 us), recorta y prepara la lista panorámica desde los registros, en orden. En VBlank el juego también lo espera (`ps_drain`). `wide_submit` pasa a `wide_submit_in(WIn*)`, sin globales. Opción "Polygon setup on second core".
 - Log v063: polígonos, tiempo ocupado, veces que se durmió y espera del juego en VBlank.
 
+## v064: escaneo rápido de la copia de matrices, núcleo de la preparación de polígonos, sin 10 s lentos tras las batallas
+
+- Log v063 en el mapa del mundo (~47 fps): el hilo del juego es ahora el límite (código del juego 68 %). La geometría está al 58 %, el hilo de preparación al 46 % del núcleo 2D, y la espera en VBlank es de solo ~17 ms. La alimentación de geometría, ya bien medida, es 1,3 s de sombra + 0,46 s de cola por informe (~28 % del hilo del juego).
+- Escaneo rápido de la sombra: palabra de cabecera entera, suma de los cuatro números de parámetros desde la tabla, y salto en un paso salvo que haya un comando de matriz (que se ejecuta en la copia). Si un comando sigue en el bloque siguiente, pasa a la ruta normal. Opción "Fast matrix copy scan". La comprobación de VBlank (v034, mismatches) lo valida en la consola.
+- Cola empaquetada: con paso 4, las palabras se copian tal cual sobre las entradas (memcpy).
+- Tras una batalla (su captura de pantalla), la lista 4:3 se construía en el núcleo de geometría durante 600 fotogramas, sin el segundo núcleo: el juego esperaba 1–1,5 s por informe (30 fps al salir). Ahora son 30 fotogramas, igual que en las escenas planas.
+- "Polygon setup on second core": Off / 2D core / Core 3. En el núcleo 3 va con menos prioridad que el sonido y el dibujo 3D. En el log v063, con el núcleo 2D ocupado 5–6 s por informe, "VBlank: 2D finish" subía al 15 %.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
