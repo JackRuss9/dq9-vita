@@ -1204,6 +1204,29 @@ Cambios:
 - **Ajustes:** versión 57.
 - **Incluye** las disposiciones 16:9 de la v056.
 
+## v058: comandos de geometría nativos, la espera del VBlank no espera a quien no dibuja
+
+Log de la v057 (pueblo con "Large touch screen", el usuario mide ~50 fps sin log y 60 en las
+casas):
+- "VBlank: 2D finish" 12-20 %, del que "frozen palettes/OAM" son 0.1-0.3 s por informe.
+  `frz_epoch_wait` esperaba a que el motor B empezase una línea aunque no estuviese dibujando:
+  el hilo de geometría solo dibuja 2D cuando no tiene geometría.
+- `SendQueuedDataToGeometryFifo` 9 % (listas por DMA de una vez) + `SubmitCommandToGeometryFifo`
+  8.6 %. Este último pone el comando en un búfer solo mientras hay un DMA en curso; con las listas
+  de una vez (v054) nunca lo hay, así que cada comando era una escritura de E/S a 0x04000400 más
+  un `MI_CpuSend32`.
+- El hilo de geometría está ocupado un 54 % (con el 2D del motor B): polígonos 60 %.
+- ARM7 7-13 %, "frontend other" 4-6 %, "line 215 3D" 5-11 %.
+
+Cambios:
+- **NATIVE GEOMETRY COMMANDS** (`wrap_gx_cmd`, USA 020b6acc / EUR 020b6adc): el comando y sus
+  parámetros van a la cola en un solo bloque. La dirección del estado (0x0210CF78 en EUR) se lee
+  del literal. Con un búfer activo o pendiente se usa el código del juego. En PC: partida guardada
+  idéntica e imágenes iguales salvo la fase de animación (texto que se escribe, llamas).
+- **`s_inline_a` / `s_inline_b`:** el aplazamiento solo espera a un lado que esté dentro de una
+  línea. Va con barreras seq_cst a los dos lados (`line_view` / `frz_epoch_wait`).
+- **Ajustes:** versión 58.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
