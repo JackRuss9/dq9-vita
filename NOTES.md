@@ -1064,6 +1064,50 @@ finish" hasta 16 % en el campo: el worker 2D comparte el núcleo 1 con el hilo d
 - Toque trasero: se leen todas las muestras guardadas desde el último frame (un toque rápido entre dos
   frames se perdía) y se permite 600 ms y algo más de movimiento.
 
+## v054: guardado en segundo plano, listas 3D de golpe, memcpy nativo, 2D en dos núcleos
+
+Log de la v053 (partida nueva hasta el primer vídeo, perfil activado):
+- **Partida guardada:** al final del log (f24600-24960, 25 fps) el ARM7 ocupa el 43-48 % del hilo del
+  juego en `arm7_03802ffc`, el bucle que manda un byte al chip de guardado por SPI. Cada página
+  escrita (128 bytes, ~500 por guardado; comprobado en PC: 506 escrituras `cmd 02`) reescribía el
+  fichero de 64 KB entero en la tarjeta de memoria desde el hilo del juego.
+- **Interrupciones:** ~115 manejadores de IRQ del ARM9 por fotograma, 1.1-1.3 s cada ~7 s (16 %),
+  y dentro van los 0.8 s de bloques GXFIFO. En PC (`DQIX_IRQSTAT=1`), en el campo hay ~43 IRQ de
+  GXFIFO y ~12 de DMA0 por fotograma. La causa es `MI_SendGXCommandAsync` (EUR 020ca0b8): manda cada
+  lista de 118 en 118 palabras, una por interrupción "FIFO a menos de la mitad", y el juego espera en
+  `WaitForFifoProcessingDone` (lo que salía como `SubmitCommandToGeometryFifo`, 7-9 %).
+- **memcpy (02001a40):** 4-7 %. Ya estaba envuelto (texto HD), pero copiaba byte a byte.
+- **"VBlank: 2D finish":** 5-44 %. El hilo 2D está ocupado el 44-70 % del tiempo en pueblos.
+- **Líneas lilas:** el usuario confirma que salen con "2D finishes during the next frame". Las líneas
+  que quedan por dibujar leían en vivo las paletas, la OAM y la VRAM que el siguiente fotograma ya
+  estaba cambiando.
+
+Cambios:
+- **SAVE FILE WRITTEN IN BACKGROUND** (`runtime/card.c`): una página solo marca el guardado como
+  cambiado. Cuando el juego lleva medio segundo sin tocar el chip, un hilo de baja prioridad
+  escribe una copia. Al abrir el menú y al salir se escribe en el acto.
+- **3D LISTS SENT AT ONCE** (`wrap_gx_async`, `runtime/native_hot.c`): la lista entera va a la cola
+  de geometría de una vez (`gx_send_list` en `io.c`, mismo camino que el DMA rápido). Luego se hace
+  lo que hacía la interrupción del último DMA: GXFIFO desactivada, no ocupado, `callback(arg)`.
+  La dirección de `MIi_GXDmaParams` se lee del literal de la función. En PC (`DQIX_GXHLE=1`) se
+  pasa de ~15000 a ~1900 IRQ cada 300 fotogramas. Las imágenes son iguales salvo la fase de alguna
+  animación, y la partida guardada sale idéntica.
+- **NATIVE MEMCPY:** entre rangos de RAM principal o DTCM contiguos, un `memmove` con los mismos
+  registros finales. Si el destino solapa por delante del origen, se usa el bucle del juego. En PC
+  (`DQIX_MEMCPYCMP=1`): 20000 copias con registros idénticos. Las únicas diferencias de memoria
+  están fuera del destino (interrupciones que corren durante el bucle original).
+- **2D ON TWO CORES:** un segundo hilo, en el núcleo 3 (prioridad +30), dibuja el motor B de cada
+  línea y el primero dibuja el A. `bgl`/`objl`/`line6` pasan a ser uno por motor. Una línea está
+  hecha cuando los dos la han hecho.
+- **Arreglo de "2D finishes during the next frame":**
+  - Al aplazar, se copian paletas y OAM. Cada hilo las toma al empezar una línea (época
+    `s_frz_epoch`), y el juego espera a que todos hayan empezado una línea con la copia.
+  - La primera escritura a VRAM (`resolve` en `mem.c`) o a VRAMCNT (`io.c`) espera a que terminen
+    las líneas pendientes.
+  - La paleta va ahora por `Engine.palp`/`oamp`.
+- **Log:** líneas `v054 save in background ...` y `v054 2D on two cores ...`.
+- **Ajustes:** versión 54, 4 campos nuevos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
