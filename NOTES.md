@@ -1234,6 +1234,16 @@ Cambios:
 - Log: línea v059 con palabras alimentadas, parámetros saltados y aciertos/fallos de la caché.
 - Host: partida guardada idéntica y fotogramas idénticos a la v058.
 
+## v060: caché de ROM, menú estilo Wind Waker, vídeos suavizados
+
+- Log v059 (vídeo dentro del juego a 26 fps): 36 % del hilo del juego en la lectura del cartucho (ReadBlocksFromCartridge) y 7,6 % en func_020cd5e4. La ventana de ROM de 32 KB se rellenaba con fseek+fread casi cada 512 bytes (vídeo y cargador en segundo plano leyendo por turnos).
+- Caché de ROM (runtime/main.c): 24 líneas de 64 KB, LRU, sceIoPread y un hilo que lee por adelantado la línea siguiente. Opción "ROM cache + read-ahead".
+- func_020cd5e4 (USA 020cd5d4, wrap `math_restore`): restaura los registros del divisor y la raíz cuadrada en cada cambio de hilo (~570 por fotograma). Antes eran 4 divisiones de 64 bits y 3 raíces; ahora es una de cada. Opción "Native math at thread switch". En el host, la partida guardada y los fotogramas son idénticos.
+- "Smooth movies" (vita/gpu.c): bicúbico Catmull-Rom (9 lecturas bilineales) sobre la pantalla 2D mientras corre el decodificador de vídeo; opciones Off / Movies / All 2D screens.
+- Menú: "Settings" con las opciones de jugador y una fila "Advanced settings" con el resto en orden alfabético. Controles y colores como en TWW: Cruz/Derecha cambia, Izquierda cambia hacia atrás, Círculo vuelve o cierra, L/R pasan página; verde si cambió del valor por defecto, gris si no.
+- Panel trasero: seguimiento por dedo (id); un dedo apoyado ya no bloquea los toques. Los toques descartados se registran en el log con su motivo.
+- Log v060: aciertos y fallos de la caché de ROM, lecturas anticipadas, us leyendo la ROM, imágenes suavizadas, restauraciones de math; desglose de "VBlank: 3D" y "line 215 3D" (espera a geometría, ordenación, construcción del fotograma GPU).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
