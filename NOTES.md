@@ -1296,6 +1296,12 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Texto de los cuadros (func_0206b38c, func_020444a4): el juego analiza el mensaje carácter a carácter con copias de 2 bytes. Es lógica del juego y se queda como está.
 - Log v066: líneas tomadas por la geometría, guardados de math y copias de fichero.
 
+## v067: líneas 2D en el núcleo de geometría, apagado
+
+- El usuario, con la v066: imagen revuelta, "como un canal de pago sin contratar". La causa: el dibujo de una línea usa memoria temporal por motor (line6_e, bgl_e, objl_e, la línea 3D, la lista de texto HD, tab de tx_occurrence). Con v066, dos hilos dibujaban a la vez líneas del mismo motor y se pisaban.
+- "2D lines on geometry core" queda apagado para todos y fuera del menú. Para recuperarlo, la memoria temporal tiene que ser por hilo (índice 2 para el hilo que ayuda) y g_tx/g_3d_line32 tienen que ser seguros.
+- El guardado de math y la copia de ficheros nativos de v066 se mantienen.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
