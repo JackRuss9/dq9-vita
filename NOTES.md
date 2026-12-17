@@ -1155,6 +1155,20 @@ Cambios:
   vértices, polígonos, luz, otros, cola).
 - **Ajustes:** versión 55, 5 campos.
 
+## v056: disposiciones 16:9 con la pantalla pequeña superpuesta
+
+Lo pide el usuario, como el "WIDESCREEN 16:9" de SM64DS.
+- **Dos disposiciones nuevas** al final de la lista (los índices guardados no cambian): "Large top
+  16:9" y "Large touch screen 16:9". La grande va a 725x544 en el centro. La pequeña, a 195x146,
+  se dibuja encima en la esquina elegida en "Small screen corner" (7º en el menú, por defecto
+  arriba a la derecha).
+- **16:9:** el 3D ensanchado (`g_wide_side`) cubre toda la pantalla cuando el motor A (el del 3D)
+  está en la pantalla grande. El 2D solo sigue en 4:3 en el centro.
+- **Orden de dibujo:** en `vita_gpu_present` y en el camino por CPU se dibuja primero la pantalla
+  de mayor tamaño.
+- **Toque:** dentro de la pantalla pequeña superior no cuenta como toque en la táctil grande.
+- **Ajustes:** versión 56, campo `small_corner`.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
