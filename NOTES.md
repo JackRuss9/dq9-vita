@@ -1227,6 +1227,13 @@ Cambios:
   línea. Va con barreras seq_cst a los dos lados (`line_view` / `frz_epoch_wait`).
 - **Ajustes:** versión 58.
 
+## v059: alimentación rápida de geometría y caché de llamadas
+
+- `gx_feed_block` (runtime/gpu3d.c): las listas GX que manda el juego por FIFO ya no pasan palabra a palabra por la sombra y la cola. La sombra solo procesa cabeceras y comandos de matriz (0x10-0x1C); el resto de parámetros se salta en bloque. La cola se llena por tramos hasta el límite de lote. Opción "Fast geometry feed".
+- Caché de llamadas (runtime/dispatch.c): `dispatch_find` guarda en una tabla de 2x1024 entradas la dirección y la función recompilada (solo funciones fuera de overlays). Opción "Call cache".
+- Log: línea v059 con palabras alimentadas, parámetros saltados y aciertos/fallos de la caché.
+- Host: partida guardada idéntica y fotogramas idénticos a la v058.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
