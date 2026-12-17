@@ -1253,6 +1253,13 @@ Cambios:
 - Log v061: polígonos sin preparar, listas reconstruidas, bloques empaquetados, y en qué pantalla y a qué ancho se suaviza el vídeo.
 - Host: `normal_polygon` separado de `submit_polygon_`; partida guardada y fotogramas idénticos.
 
+## v062: banda de guarda en la lista panorámica, búsqueda de rectángulos nativa
+
+- Log v061: el mapa del mundo a ~40 fps. El núcleo de geometría sigue al 70 % (polígonos 42 %); 366798 polígonos recortados frente a 38190 sin recortar. 97788 polígonos no registrados: el registro 4:3 tenía POLY_MAX entradas y ahora tiene WPOLY_MAX.
+- Banda de guarda (`wide_submit`): si w > 0, z está en -w..w y x, y en ±4w, el polígono va entero a la GPU, sin recortarlo en la CPU. Si queda entero fuera por un lado, se descarta. El ybot de la ordenación se limita en vez de marcarlo degenerado. Opción "GPU clips wide polygons".
+- El pueblo cae a ~45 fps: func_0205b1bc (32 % del hilo del juego) es la búsqueda del rectángulo que contiene un píxel, llamada por cada píxel del texto y los rellenos de los cuadros (0205b540, 0205b744). Ahora es nativa (wrap `rect_find`, USA 0205b1ac). En el host, 10240 llamadas comparadas con DQIX_RECTCHK: 0 diferencias. La partida guardada es idéntica; 9 fotogramas difieren solo por el tiempo emulado. Opción "Native text box search".
+- Log v062: polígonos enteros y descartados, búsquedas nativas, y el tiempo de la alimentación de geometría dividido entre la sombra y la cola.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
