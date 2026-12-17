@@ -1260,6 +1260,13 @@ Cambios:
 - El pueblo cae a ~45 fps: func_0205b1bc (32 % del hilo del juego) es la búsqueda del rectángulo que contiene un píxel, llamada por cada píxel del texto y los rellenos de los cuadros (0205b540, 0205b744). Ahora es nativa (wrap `rect_find`, USA 0205b1ac). En el host, 10240 llamadas comparadas con DQIX_RECTCHK: 0 diferencias. La partida guardada es idéntica; 9 fotogramas difieren solo por el tiempo emulado. Opción "Native text box search".
 - Log v062: polígonos enteros y descartados, búsquedas nativas, y el tiempo de la alimentación de geometría dividido entre la sombra y la cola.
 
+## v063: preparación de polígonos en un segundo núcleo; banda de guarda apagada
+
+- El usuario: "GPU clips wide polygons" causa efectos raros que marean. Ahora está apagada por defecto y se apaga una vez en los ajustes anteriores a v63.
+- Log v062 en el mapa del mundo (~40 fps), por informe: 7,5 M de palabras de geometría. El núcleo de geometría está al 66–71 %, la mitad en polígonos. El juego espera a la geometría en VBlank 0,4–0,86 s (5–11 %). La alimentación figuraba con 1,2 s de sombra + 0,39 s de cola, pero esa medida estaba inflada: las tres lecturas de reloj por llamada (más de 200 mil llamadas por informe, cada una una llamada al sistema) costaban más que lo medido. Ahora se mide una llamada de cada 16.
+- Preparación de polígonos en un segundo núcleo: con la lista 4:3 registrada (v061), el núcleo de geometría solo culla y registra cada polígono. Un hilo en el núcleo del 2D, con más prioridad y dormido cuando no tiene trabajo (semáforo y espera activa de 60 us), recorta y prepara la lista panorámica desde los registros, en orden. En VBlank el juego también lo espera (`ps_drain`). `wide_submit` pasa a `wide_submit_in(WIn*)`, sin globales. Opción "Polygon setup on second core".
+- Log v063: polígonos, tiempo ocupado, veces que se durmió y espera del juego en VBlank.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
