@@ -1315,6 +1315,13 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Log v068: "VBlank: 2D finish" baja del 15–17 % al 6–8 %, pero "VBlank: 3D" sube al 7–16 % y la media queda en 52,7 fps. El hilo de preparación, con poca prioridad, casi no llegaba a ejecutarse: el hilo 2D espera activamente unos 2 ms antes de dormir. El trabajo se acumulaba hasta VBlank y lo acababa haciendo el hilo del juego.
 - Ahora el propio hilo 2D, cuando no tiene líneas que dibujar, prepara polígonos de 16 en 16 (`vita_ps_help2`). El núcleo de geometría sigue ayudando de 32 en 32, y el juego solo hace lo que quede en VBlank.
 
+## v070: comandos de geometría enteros y vértices con NEON
+
+- Log v069: la preparación de polígonos la hace ya casi toda el núcleo 2D. Con el grupo completo en el mapa, el límite es el núcleo de geometría: ocupado ~64 %, el juego lo espera un 12 % en VBlank y hay ~9 M palabras por informe. En ese núcleo, ~30 % son vértices y ~19 % iluminación.
+- Comandos enteros (`fifo_feed`): un bloque empaquetado es la lista de palabras seguidas en el anillo. El núcleo lee la cabecera y ejecuta cada comando directamente sobre sus parámetros, sin una llamada por palabra. Un comando que se pasa del final del bloque sigue palabra a palabra. En el host (DQIX_FEEDTEST, en `gx_send_list`, 14,7 M palabras) los fotogramas y la partida guardada son idénticos. Opción "Whole geometry commands".
+- Transformación de vértices con NEON en `submit_vertex`: vshll/vmlal/vshrn, las mismas sumas de 64 bits y el mismo truncado. Opción "NEON vertices".
+- Glitch del monte con la textura del agua (foto del usuario en el mapa): aún sin diagnosticar. El hash rápido recorre todos los bytes, así que una colisión es poco probable. Hay que comprobarlo apagando, una a una, Fast texture check, Polygon setup on second core y 4:3 polygons only when needed.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
