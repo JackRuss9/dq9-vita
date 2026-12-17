@@ -1286,6 +1286,16 @@ Cambios:
 ### Pendiente: paredes que ondulan en el mapa
 El usuario ve en algunas paredes del mapa del mundo (montañas) un movimiento ondulante, como aire caliente. No es del juego. No desaparece apagando Polygon setup on second core, Smooth 3D textures, 4:3 polygons only when needed, Packed geometry queue, Fast geometry feed ni Native geometry commands. Hay que analizarlo más adelante. Ideas: precisión de w o z en polígonos grandes (división de perspectiva, z por vértice con gdiv), o interpolación de texturas en polígonos muy recortados.
 
+## v066: líneas 2D también en el núcleo de geometría, guardado de math nativo, copia de ficheros nativa
+
+Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por tipo de caída:
+- Conversaciones y menús (44–50 fps, la de Stella incluida): "VBlank: 2D finish" en el 10–21 % del hilo del juego. Las últimas líneas del fotograma llegan de golpe y el hilo 2D las dibuja solo, mientras el núcleo de geometría está casi parado (15–30 %). Ahora el núcleo de geometría, sin trabajo propio, toma líneas enteras desde el extremo más nuevo de la cola, mientras el hilo 2D va desde el más antiguo. Cada línea se reclama con CAS. Hay un tercer lado (c) en la congelación de paletas y en `lines_done`. Opción "2D lines on geometry core".
+- Escenas con muchos cambios de hilo (~190 por fotograma): func_020cd5a4, el guardado del divisor y la raíz en cada cambio, llegaba al 10 %. Ahora es nativo (wrap `math_save`, USA 020cd594). En el host, 61440 llamadas comparadas con DQIX_MSCHK: 0 diferencias. Usa el interruptor "Native math at thread switch".
+- Carga de partida: VectorizedInvertedMemcpy llegaba al 21 %. Ahora es nativo (wrap `vimemcpy`, USA 020ca650) con la copia v054 (solo de RAM a RAM; si no, el original).
+- Mapa (~50 fps): lo limita el código del juego (dibujo de modelos, BackgroundLoader de Ov33). El usuario prefiere no hacer nativo el dibujo de modelos.
+- Texto de los cuadros (func_0206b38c, func_020444a4): el juego analiza el mensaje carácter a carácter con copias de 2 bytes. Es lógica del juego y se queda como está.
+- Log v066: líneas tomadas por la geometría, guardados de math y copias de fichero.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
