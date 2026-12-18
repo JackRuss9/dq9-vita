@@ -1532,6 +1532,19 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Arreglo: quién dibuja cada mitad B y su reclamación van por entrada de la cola B (`s_bwho[]`, `s_bclaim[]`), no por trabajo. Una entrada vieja ya reclamada se salta sin mirar el trabajo.
 - Las líneas enteras (motor A) no tenían el problema: el hilo 2D tiene que pasar por todas (s_done == posted) antes de que el frame siga.
 
+## v089 (shownpace): imágenes mostradas de verdad, ritmo y sonido
+
+- Log de la v088: sin cuelgues ni esperas de 200 ms (el arreglo de la cola B funciona).
+- El contador "60/30" era velocidad del juego / frames dibujados. Pero un frame dibujado se descarta si la GPU sigue ocupada (v042): en el mapa 40-80 de 150 por informe. Imágenes mostradas de verdad: ~15-20 por segundo en el mapa (hasta ~10 en lo peor), 29-30 en pueblo y menús, y a intervalos irregulares (2, 3, 4 refrescos): el "mareo" del usuario.
+- El cambio de imagen (vglSwapBuffers) espera 2-3,5 s por informe en el mapa (~25-30 ms por imagen): la GPU no da para 30 imágenes por segundo ahí. Sin medida aún del tiempo de GPU (el muestreo v038 estaba apagado).
+- Sonido: el sonido se estira cuando el juego va por debajo de 60 (stretch 1,1-1,6 en el mapa lento). Y dos veces el hilo de sonido (núcleo 3, prioridad +20, detrás del hilo 3D +8) no llegó a ejecutarse en todo un informe ("busy 0 ms", 21-38 cortes) y luego tenía 11-12 s de atraso. Su "busy" mide desde que hay trabajo hasta que la cola se vacía: incluye el tiempo que otros hilos lo tienen parado.
+- Cambios:
+  - Contador en pantalla "velocidad/dibujados/mostrados" (p. ej. "60/30/18"); la línea "Frame ..." del log añade "shown".
+  - Log "v089 pictures shown N, refreshes between them: 1/2/3/4+": el ritmo real.
+  - Opción "Present waits up to 8 ms": si la GPU está ocupada, espera hasta 8 ms antes de descartar la imagen.
+  - Opción "Sound above the 3D thread": el hilo de sonido a +6 (por encima del 3D); cambia en caliente.
+  - Muestreo del tiempo de GPU (v038, un frame de cada 300) activado por defecto.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
