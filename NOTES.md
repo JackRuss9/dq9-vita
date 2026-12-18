@@ -1525,6 +1525,13 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   - El cerrojo del texto HD no espera más de ~50 ms (y lo cuenta).
   - Log: "v087 2D waits given up after 200 ms: N; HD text lock taken by force: N".
 
+## v088 (bclaims): la causa del cuelgue de la v086 / lentitud de la v087
+
+- Log de la v087: al salir de una batalla (frame ~4074) cada VBlank espera 200 ms (11-20 fps, sonido entrecortado). La línea de diagnóstico lo dice: "engine B posted 195264 finished 195300": 36 mitades B terminadas de más, así que "todas terminadas" (finished == posted) no se cumple nunca. En la v086 eso era el cuelgue.
+- Causa: la reclamación de la mitad B (`claim_b`) estaba en el trabajo de la línea (`s_jobs[seq % 192]`), que el siguiente frame dibujado reutiliza. El hilo B avanza en orden y puede ir por detrás de líneas que el juego ya dibujó; al llegar a esas entradas viejas encontraba el trabajo de una línea nueva con la reclamación a 0, la dibujaba otra vez y la contaba dos veces (y "head: two 0": la entrada apuntaba a una línea no partida).
+- Arreglo: quién dibuja cada mitad B y su reclamación van por entrada de la cola B (`s_bwho[]`, `s_bclaim[]`), no por trabajo. Una entrada vieja ya reclamada se salta sin mirar el trabajo.
+- Las líneas enteras (motor A) no tenían el problema: el hilo 2D tiene que pasar por todas (s_done == posted) antes de que el frame siga.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

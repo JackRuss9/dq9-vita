@@ -1,0 +1,89 @@
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index 31dff4e..2ae36c9 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -1295,6 +1295,13 @@ static int s_two_ready = -1, s_two_frame;
+ volatile unsigned g_vita_2d_busy_b_us;
+ unsigned g_vita_2d_b_lines;
+ static unsigned s_bq[192];                         /* job sequence numbers */
++/* v088: who takes each queued engine B half, and its claim (0 free, 1 its thread, 3 the game
++ * thread), per queue entry: v086 kept the claim in the line's job, which the next drawn frame
++ * reuses while the B thread's in-order position can still be behind (lines the game drew ahead):
++ * it then drew a later frame's line a second time and counted it twice (v087 log after a battle:
++ * 36 more B halves finished than posted, every VBlank waited 200 ms). */
++static int s_bwho[192];
++static atomic_int s_bclaim[192];
+ static atomic_uint s_b_posted;
+ /* v054 FROZEN PALETTES AND OAM (with "2D finishes during the next frame"): the lines still
+  * being drawn when the next frame starts read the palettes and OAM as they were at the VBlank
+@@ -1376,10 +1383,10 @@ static int worker_main(SceSize size, void* arg) {
+ int vita_2d_b_work(int who) {
+     unsigned n = atomic_load_explicit(&s_done_b, memory_order_relaxed);
+     if (n == atomic_load_explicit(&s_b_posted, memory_order_acquire)) return 0;
++    if (s_bwho[n % 192] != who) return 0;
++    {   int mine = 0;                                /* v086: the game thread took it (v088: per queue entry) */
++        if (!atomic_compare_exchange_strong(&s_bclaim[n % 192], &mine, 1)) { atomic_store_explicit(&s_done_b, n + 1, memory_order_release); return 1; } }
+     Line2d* j = &s_jobs[s_bq[n % 192] % 192];
+-    if (j->two != who) return 0;
+-    {   int mine = 0;                                /* v086: the game thread took it */
+-        if (!atomic_compare_exchange_strong(&j->claim_b, &mine, 1)) { atomic_store_explicit(&s_done_b, n + 1, memory_order_release); return 1; } }
+     uint64_t t0 = sceKernelGetSystemTimeWide();
+     atomic_store_explicit(&s_inline_b, 1, memory_order_relaxed);
+     line_view(j, 1, 1, &s_seen_b);
+@@ -1473,7 +1480,7 @@ static int vita_2d_game_help(void) {
+         for (unsigned q = bp - 1;; q--) {
+             Line2d* j = &s_jobs[s_bq[q % 192] % 192];
+             int expect = 0;
+-            if (atomic_load_explicit(&j->claim_b, memory_order_acquire) == 0 && atomic_compare_exchange_strong(&j->claim_b, &expect, 3)) {
++            if (atomic_load_explicit(&s_bclaim[q % 192], memory_order_acquire) == 0 && atomic_compare_exchange_strong(&s_bclaim[q % 192], &expect, 3)) {
+                 line_view(j, 1, 1, &dummy_seen);
+                 render_engine_line(&j->e[1], 1, j->y, j->pow, 3);
+                 ++g_vita_2d_help_b;
+@@ -1518,7 +1525,7 @@ static void wait_lines(unsigned posted, int help) {   /* (game thread) */
+         if ((++spins & 255) == 0 && sceKernelGetSystemTimeWide() - start > 200000) {
+             unsigned bd = atomic_load(&s_done_b), bp = atomic_load(&s_b_posted);
+             int head_two = -1, head_claim = -1;
+-            if (bd != bp) { Line2d* j = &s_jobs[s_bq[bd % 192] % 192]; head_two = j->two; head_claim = atomic_load(&j->claim_b); }
++            if (bd != bp) { head_two = s_bwho[bd % 192]; head_claim = atomic_load(&s_bclaim[bd % 192]); }
+             if (++g_vita_2d_bailouts <= 8)
+                 vita_log("v087 2D lines not finished after 200 ms (frame %llu, helping %d): lines posted %u (waited for %u) done %u; engine B posted %u finished %u in order %u (head: two %d claim %d); taken by the game %u/%u, by the geometry core %u/%u; going on\n",
+                     (unsigned long long)g_frame, help, atomic_load(&s_posted), posted, atomic_load(&s_done), bp, atomic_load(&s_b_fin), bd, head_two, head_claim,
+@@ -1541,10 +1548,11 @@ static void worker_post(int line, uint16_t pow) {
+     j->hidden = s_frame_hidden;
+     j->two = s_two_frame;
+     atomic_store_explicit(&j->claim, 0, memory_order_relaxed);
+-    atomic_store_explicit(&j->claim_b, 0, memory_order_relaxed);
+     if (j->two) {                                    /* v057: into engine B's queue */
+         unsigned b = atomic_load_explicit(&s_b_posted, memory_order_relaxed);
+         s_bq[b % 192] = seq;
++        s_bwho[b % 192] = j->two;
++        atomic_store_explicit(&s_bclaim[b % 192], 0, memory_order_relaxed);
+         atomic_store_explicit(&s_b_posted, b + 1, memory_order_release);
+     }
+     if (j->hidden >= 0) ++g_vita_2d_hidden_lines;
+diff --git a/vita/build.mk b/vita/build.mk
+index c2315b1..96fdb32 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v087$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v088$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index cb0f0c1..3f57ac7 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -260,7 +260,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.87, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.88, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
