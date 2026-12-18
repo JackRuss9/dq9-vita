@@ -1515,6 +1515,16 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - PC: los 3600 frames de prueba siguen idénticos (allí no hay hilos 2D: sólo comprueba que el dibujo no cambia).
 - Log: "v086 game thread helps the 2D 1: N whole lines, N engine B halves, N us drawing".
 
+## v087 (2dwatchdog): la v086 se congeló en el mapa
+
+- Log de la v086: tras ~80 s de juego (frame 4833) se congela imagen y música. Informe de cuelgue: el hilo del juego en código del juego, última función InternalMapVRAMBanksToLCDC (llamada desde ResetAssignedVRAMBanksByUsage), geometría vacía y sin retener. Es decir: una escritura a VRAMCNT con las líneas 2D del frame anterior aún dibujándose ("2D finishes during the next frame"), que espera a esas líneas (`vita_2d_guard_hit` → `vita_2d_wait_all`) y nunca termina. En la v086 esa espera ya ayudaba a dibujar (nuevo) y sus contadores de "terminado" son nuevos (`s_b_fin`, `s_steal3_*`): sospechosos. Causa exacta sin confirmar.
+- Rendimiento antes del cuelgue: el "2D finish" baja de 14-17 % (v085) a ~8,5 %; la línea v086 muestra hasta ~3000 mitades del motor B y ~1200 líneas enteras por informe dibujadas por el hilo del juego. Pero "InternalMapVRAMBanksToLCDC" vuelve a costar 4-7 % (esperas de VRAMCNT: hasta 370 ms por informe).
+- Cambios:
+  - Toda espera de líneas 2D tiene un límite de 200 ms: después escribe en el log qué contador no ha terminado (líneas publicadas/terminadas, mitades B publicadas/terminadas/en orden, la cabeza de la cola B, tomadas por el juego) y sigue.
+  - Dentro de una escritura a VRAM o VRAMCNT ya no se ayuda (espera simple, como antes).
+  - El cerrojo del texto HD no espera más de ~50 ms (y lo cuenta).
+  - Log: "v087 2D waits given up after 200 ms: N; HD text lock taken by force: N".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
