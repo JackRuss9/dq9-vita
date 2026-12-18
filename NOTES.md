@@ -1383,6 +1383,23 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   de 32 bytes; parámetros de las matrices guardados aparte, contiguos. Cualquier desajuste de las
   matrices sombra en VBlank invalida la caché.
 
+## v076: píxeles opacos de polígonos translúcidos; montaje de polígonos en el hilo 3D
+
+- Log v075: niebla funcionando (hasta 66000 lotes con niebla por informe) pero el río sigue.
+- Diferencias software vs GPU revisadas (lista en la respuesta al usuario). La más probable:
+  el software decide opaco/translúcido **por píxel** (alfa final 31 = opaco: escribe profundidad),
+  la GPU por lote: un polígono con textura A3I5/A5I3 (o con texeles semitransparentes) no
+  escribía profundidad en ningún píxel, y lo que venía después detrás se veía encima.
+  **Opaque pixels write depth** (`g_vita_opaque_split`): esos lotes (alfa de polígono 31, sin
+  bit 11) se dibujan en dos pasadas: píxeles alfa>=0.998 con profundidad, luego el resto. El alfa
+  del polígono entra en la clave de lote.
+- **Polygons built on the 3D thread** (`g_vita_defer_build`): "building the GPU frame" era 0.4-0.5 s
+  por informe (12-15 % del hilo del juego). El hilo del juego pasa sólo los punteros de la lista;
+  el hilo 3D construye. Contador de generación de bancos (FLUSH): si la lista se reutilizó antes de
+  construir, se descarta el cuadro.
+- El bajón a ~35 fps del log v075 (f6019): "waiting for geometry" 1.37 s en VBlank: el núcleo de
+  geometría al 63 % con 549k polígonos recortados; coincidió con cambios de disposición de pantallas.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
