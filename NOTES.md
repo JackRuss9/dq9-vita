@@ -1545,6 +1545,14 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   - Opción "Sound above the 3D thread": el hilo de sonido a +6 (por encima del 3D); cambia en caliente.
   - Muestreo del tiempo de GPU (v038, un frame de cada 300) activado por defecto.
 
+## v090 (presentdiag): congelación en la presentación; la GPU es el límite de imágenes
+
+- Log de la v089: congelado en el frame 2161 (línea 192), con el hilo del juego en la presentación (frontend, sub 6). 2161 es un frame muestreado (300·n + 61): con la medida de GPU activada, la presentación hace glFinish. Causa exacta sin confirmar.
+- Datos nuevos de la GPU (mapa): el 3D de un frame tarda 34-43 ms de GPU (envío 19-33 ms de CPU) y la composición de pantallas 17 ms. Con eso no caben 30 imágenes por segundo: se muestran 15-20, con 3 o 4+ refrescos entre imágenes la mayoría de las veces (v089: "1: 1, 2: 9, 3: 23, 4+: 41").
+- "Present waits up to 8 ms" costó al hilo del juego hasta un 19 % ("presentation") sin mejorar las imágenes mostradas: la GPU sigue siendo el límite.
+- Cambios: medida de GPU y espera de 8 ms apagadas por defecto (la espera se apaga también en ajustes guardados). El informe de cuelgue dice ahora la fase de la presentación (1 inicio, 2 esperando al hilo 3D, 3 esperando el cerrojo GL, 4-5 composición / glFinish, 6 entrega del swap) y la del hilo 3D (1 esperando, 2-3 swap, 4 esperando la construcción, 5 cerrojo GL, 6 dibujo, 7 glFinish, 8 hecho), y los trabajos pendiente/en curso. Línea del log hasta 1024 caracteres.
+- Siguiente: bajar el trabajo de la GPU (resolución del 3D como opción, composición, doble pasada de lo translúcido, niebla).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
