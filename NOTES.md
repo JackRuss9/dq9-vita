@@ -1443,6 +1443,19 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Pendiente: ARM7 en otro hilo (fibras y estado compartido: refactor grande), "VBlank: 2D finish"
   7-8 %, 30-48 cuadros 3D "replaced" por informe (el hilo 3D hace también el swap).
 
+## v080: VBlank sin esperar a la geometría (como la DS)
+
+- Log v079: esperas de v071 a 0. Las peores bajadas (35 fps) ahora son "waiting for geometry" en VBlank
+  (~0.47 s por informe) aunque el núcleo de geometría estaba sólo al ~60 %: el trabajo de un cuadro le
+  llega tarde y el juego lo esperaba entero en cada VBlank.
+- **VBlank without waiting for 3D** (`g_vita_vb_nowait`): el núcleo de geometría se para dentro de
+  SWAP_BUFFERS (exec 0x50, `gx_flush_block`; ayuda al montaje de polígonos y al 2D B mientras espera)
+  hasta que el VBlank del hilo del juego intercambia las listas (`gx_flush_release` al final de
+  gpu3d_vblank). Un VBlank que encuentra la geometría ocupada y sin llegar al SWAP no espera: el 3D se
+  queda como estaba (comportamiento de la DS). vita_gx_sync_r no espera si la geometría está retenida;
+  sin sh_resync en ese caso (la sombra va por delante); sin espera en la línea 215. Cola llena con la
+  geometría retenida: intercambio forzado (gpu3d_vblank) para no bloquearse.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

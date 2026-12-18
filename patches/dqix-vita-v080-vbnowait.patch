@@ -1,0 +1,280 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 8e0a091..78c2df3 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1154,6 +1154,11 @@ static const uint8_t gx_phase_of[0x80] = {
+     [0x20] = 5, [0x21] = 4, [0x22] = 5, [0x23] = 2, [0x24] = 2, [0x25] = 2, [0x26] = 2, [0x27] = 2, [0x28] = 2, [0x29] = 5, [0x2A] = 5, [0x2B] = 5,
+     [0x30] = 5, [0x31] = 5, [0x32] = 5, [0x33] = 5, [0x34] = 5, [0x40] = 5, [0x41] = 5, [0x50] = 5, [0x60] = 5, [0x70] = 5, [0x71] = 5, [0x72] = 5 };
+ #endif
++#ifdef __vita__
++extern int g_vita_vb_nowait;
++static SceUID gx_worker_tid;
++static void gx_flush_block(void);
++#endif
+ static void exec(uint8_t cmd, const u32* p) {
+ #ifndef __vita__
+     { static int st = -1; static unsigned long long cnt[256], tot; if (st < 0) st = getenv("DQIX_CMDSTAT") != NULL;
+@@ -1260,7 +1265,11 @@ static void exec(uint8_t cmd, const u32* p) {
+         cur_poly_attr = poly_attr;
+         break;
+     case 0x41: break;
+-    case 0x50: flush_request = 1; flush_attr = p[0] & 3; break;
++    case 0x50: flush_request = 1; flush_attr = p[0] & 3;
++#ifdef __vita__
++        if (g_vita_vb_nowait && gx_worker_tid >= 0 && sceKernelGetThreadId() == gx_worker_tid) gx_flush_block();
++#endif
++        break;
+     case 0x60:
+         viewport[0] = p[0] & 0xFF;
+         viewport[1] = (191 - ((p[0] >> 8) & 0xFF)) & 0xFF;
+@@ -1423,6 +1432,38 @@ static inline void gxq_publish(void) {
+     }
+ }
+ static int gx_worker_state = -1;
++/* v080 VBLANK WITHOUT WAITING FOR THE GEOMETRY: at every VBlank the game waited for the geometry
++ * core to finish the frame (up to 0.47 s a report in the v079 log where it dropped to 35 fps).
++ * A DS does not wait: if its geometry engine has not reached SWAP_BUFFERS by VBlank, the swap
++ * happens at the next one (the 3D shows that frame later) and the engine holds the commands after
++ * SWAP_BUFFERS until then. Now the same: the geometry core stops at SWAP_BUFFERS until the game
++ * thread's VBlank swaps the lists; a VBlank that finds it still busy leaves the 3D as it is.
++ * Option "VBlank without waiting for 3D". */
++int g_vita_vb_nowait = 1;
++unsigned g_vita_vb_skips, g_vita_vb_forced, g_vita_vb_flushwaits;
++static atomic_int gx_at_flush, gx_flush_go;
++static SceUID gx_worker_tid = -1;
++void gpu3d_vblank(void);
++static void gx_flush_block(void) {                  /* geometry core, at SWAP_BUFFERS */
++    int vita_2d_b_work(int who); int vita_ps_help(void);
++    ++g_vita_vb_flushwaits;
++    atomic_store_explicit(&gx_at_flush, 1, memory_order_seq_cst);
++    while (!atomic_load_explicit(&gx_flush_go, memory_order_acquire)) {
++        if (!vita_ps_help() && !vita_2d_b_work(1)) {}
++    }
++    atomic_store_explicit(&gx_flush_go, 0, memory_order_relaxed);
++    atomic_store_explicit(&gx_at_flush, 0, memory_order_seq_cst);
++}
++static void gx_flush_release(void) {                /* game thread, the lists swapped */
++    if (!atomic_load_explicit(&gx_at_flush, memory_order_acquire)) return;
++    atomic_store_explicit(&gx_flush_go, 1, memory_order_seq_cst);
++    while (atomic_load_explicit(&gx_at_flush, memory_order_acquire)) {}
++}
++/* the queue full while the geometry core waits for VBlank: the swap now (as a DS's FIFO would
++ * stall the CPU until the VBlank) */
++static void gxq_full_check(void) {
++    if (atomic_load_explicit(&gx_at_flush, memory_order_acquire)) { ++g_vita_vb_forced; gpu3d_vblank(); }
++}
+ int g_vita_gx_ackq = 1;
+ unsigned g_vita_gx_ackq_n;
+ static unsigned gx_ack_seq;
+@@ -1430,7 +1471,7 @@ static inline void gx_push(u32 off, u32 v) {
+     unsigned w = gxq_wl;
+     if (w - gxq_rcache >= GXQ_N) {
+         gxq_publish();
+-        while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) {}
++        while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) { gxq_full_check(); }
+     }
+     gxq[w % GXQ_N].off = off;
+     gxq[w % GXQ_N].v = v;
+@@ -1443,6 +1484,7 @@ extern int g_vita_worker_spin;
+ volatile unsigned g_vita_gx_busy_us, g_vita_gx_sleeps;
+ static int gx_worker(SceSize size, void* arg) {
+     (void)size; (void)arg;
++    gx_worker_tid = sceKernelGetThreadId();
+     unsigned r = 0, idle = 0;
+     uint64_t idle_since = 0, busy_from = 0;
+     for (;;) {
+@@ -1507,8 +1549,9 @@ void vita_gx_sync_r(int why) {
+     gxq_publish();
+     unsigned w = gxq_wl;
+     if (atomic_load_explicit(&gxq_r, memory_order_acquire) == w) return;
++    if (atomic_load_explicit(&gx_at_flush, memory_order_acquire)) return;     /* v080: held at SWAP_BUFFERS */
+     uint64_t t0 = sceKernelGetSystemTimeWide();
+-    while (atomic_load_explicit(&gxq_r, memory_order_acquire) != w) {}
++    while (atomic_load_explicit(&gxq_r, memory_order_acquire) != w && !atomic_load_explicit(&gx_at_flush, memory_order_acquire)) {}
+     unsigned us = (unsigned)(sceKernelGetSystemTimeWide() - t0);
+     g_vita_gx_wait_us += us;
+     ++g_vita_gx_syncs;
+@@ -1726,7 +1769,7 @@ static int lc_try(const uint8_t* src, uint32_t n) {
+             unsigned w = gxq_wl;
+             if (w + 1 - gxq_rcache > GXQ_N) {
+                 gxq_publish();
+-                while (w + 1 - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) > GXQ_N) {}
++                while (w + 1 - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) > GXQ_N) { gxq_full_check(); }
+             }
+             gxq[w % GXQ_N].off = 0xFFFE0000u | n; gxq[w % GXQ_N].v = (u32)(uintptr_t)e->words;
+             gxq_wl = w + 1;
+@@ -1818,7 +1861,7 @@ static int gx_feed_block(const uint8_t* src, uint32_t n, int step) {
+             uint32_t need = 1 + (k + 1) / 2;
+             if (w + need - gxq_rcache > GXQ_N) {
+                 gxq_wl = w; gxq_publish();
+-                while (w + need - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) > GXQ_N) {}
++                while (w + need - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) > GXQ_N) { gxq_full_check(); }
+             }
+             gxq[w % GXQ_N].off = 0xFFFF0000u | k; gxq[w % GXQ_N].v = 0;
+             const uint8_t* q = src + i * (uint32_t)step;
+@@ -1839,7 +1882,7 @@ static int gx_feed_block(const uint8_t* src, uint32_t n, int step) {
+     for (i = 0; i < n;) {
+         if (w - gxq_rcache >= GXQ_N) {
+             gxq_wl = w; gxq_publish();
+-            while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) {}
++            while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) { gxq_full_check(); }
+         }
+         uint32_t k = n - i, room = GXQ_N - (w - gxq_rcache), to_pub = GXQ_BATCH - (w % GXQ_BATCH);
+         if (k > room) k = room;
+@@ -1871,7 +1914,7 @@ int gx_write_fifo_block(const uint8_t* src, uint32_t n, int step) {
+         unsigned w = gxq_wl;
+         if (w - gxq_rcache >= GXQ_N) {
+             gxq_publish();
+-            while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) {}
++            while (w - (gxq_rcache = atomic_load_explicit(&gxq_r, memory_order_acquire)) >= GXQ_N) { gxq_full_check(); }
+         }
+         gxq[w % GXQ_N].off = 0x400;
+         gxq[w % GXQ_N].v = v;
+@@ -3140,6 +3183,11 @@ unsigned g_vita_v3d_wait_us, g_vita_v3d_sort_us, g_vita_v3d_us, g_vita_r215_wait
+ void gpu3d_vblank(void) {
+ #ifdef __vita__
+     uint64_t vb0 = sceKernelGetProcessTimeWide();
++    if (g_vita_vb_nowait && gx_worker_state == 1 && !atomic_load_explicit(&gx_at_flush, memory_order_acquire) && gx_queue_busy()) {
++        ++g_vita_vb_skips;                          /* v080: the geometry not at SWAP_BUFFERS yet: the 3D stays */
++        if (gx_irq_line()) irq_raise(&g_c9, IRQ_GXFIFO);
++        return;
++    }
+     vita_gx_sync_r(3);
+     uint64_t vb1 = sceKernelGetProcessTimeWide();
+     g_vita_v3d_wait_us += (unsigned)(vb1 - vb0);
+@@ -3147,7 +3195,7 @@ void gpu3d_vblank(void) {
+     vita_gx_sync_r(3);
+ #endif
+ #ifdef __vita__
+-    if (gx_worker_state == 1 || g_vita_gx_shadow) sh_resync();
++    if ((gx_worker_state == 1 || g_vita_gx_shadow) && !(atomic_load_explicit(&gx_at_flush, memory_order_acquire) && gx_queue_busy())) sh_resync();
+     {   extern int g_vita_frame_drawn;
+         if (gl_stale && g_renderer3d && g_vita_frame_drawn) { gl_frame(); ++g_vita_3d_late; }
+         gl_stale = 0; }
+@@ -3295,6 +3343,9 @@ void gpu3d_vblank(void) {
+     if (g_renderer3d && new_list) g_gl_pending = 1;
+ #endif
+     g_render_pending = 1;
++#ifdef __vita__
++    gx_flush_release();                             /* v080: the geometry core goes on with the next frame */
++#endif
+ }
+ 
+ /* A display capture of the 3D screen (the inn's guests: each is drawn once by the 3D engine and
+@@ -3327,7 +3378,7 @@ void gpu3d_capture_needs_3d(void) {
+ void gpu3d_render_start(void) {
+ #ifdef __vita__
+     uint64_t rs0 = sceKernelGetProcessTimeWide();
+-    vita_gx_sync_r(4);
++    if (!(g_vita_vb_nowait && gx_worker_state == 1)) vita_gx_sync_r(4);   /* v080: the lists drawn were swapped at VBlank */
+     g_vita_r215_wait_us += (unsigned)(sceKernelGetProcessTimeWide() - rs0);
+ #else
+     vita_gx_sync_r(4);
+diff --git a/vita/build.mk b/vita/build.mk
+index f98aab5..467fe8f 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v079$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v080$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 6422f2e..c5560d0 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -74,7 +74,7 @@ static int only_shown = 1, snd_realtime = 1;
+ /* v031 */
+ extern int g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send;
+ extern unsigned g_vita_box_hle_n, g_vita_gx_send_words;
+-extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_gpu_timing, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, g_vita_2d_halfsmall, g_vita_gx_cmd_native, g_vita_gx_feed, g_vita_dcache, g_vita_movie_filter, g_vita_rom_cache, g_vita_math_restore, g_vita_skip43, g_vita_gx_pack, g_vita_guard, g_vita_rect_native, g_vita_ps, g_vita_shadow_fast, g_vita_2d_steal, g_vita_gx_whole, g_vita_gx_neon, g_vita_r3d_inplace, g_vita_tex_vram_wait, g_vita_wdepth, g_vita_mtx_neon, g_vita_tsort, g_vita_card_native, g_vita_farfix, g_vita_gx_lcache, g_vita_fog, g_vita_opaque_split, g_vita_defer_build, g_vita_native3d, g_vita_defer_sort, g_vita_snd_sleep, g_vita_r3d_ps_help;
++extern int g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_gx_ackq, g_vita_present_skip, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_gpu_timing, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, g_vita_2d_halfsmall, g_vita_gx_cmd_native, g_vita_gx_feed, g_vita_dcache, g_vita_movie_filter, g_vita_rom_cache, g_vita_math_restore, g_vita_skip43, g_vita_gx_pack, g_vita_guard, g_vita_rect_native, g_vita_ps, g_vita_shadow_fast, g_vita_2d_steal, g_vita_gx_whole, g_vita_gx_neon, g_vita_r3d_inplace, g_vita_tex_vram_wait, g_vita_wdepth, g_vita_mtx_neon, g_vita_tsort, g_vita_card_native, g_vita_farfix, g_vita_gx_lcache, g_vita_fog, g_vita_opaque_split, g_vita_defer_build, g_vita_native3d, g_vita_defer_sort, g_vita_snd_sleep, g_vita_r3d_ps_help, g_vita_vb_nowait;
+ extern unsigned g_vita_native_math_n[5];
+ extern unsigned g_vita_audio_push_us;
+ extern unsigned g_vita_bg_fast_rows, g_vita_bg_empty_rows;
+@@ -251,7 +251,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.79, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.80, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -290,9 +290,9 @@ static void load_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "r");
+     if (!file) return;
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1, nativehot = 1, gxblock = 1, r3dcore3 = 1, saveasync = 1, gxhle = 1, nmemcpy = 1, twod = 1, vramcow = 1, gxfast = 1, mtxnat = 1, ftimers = 1, cardinst = 1, smallpos = 0, halfsmall = 1, gxcmd = 1, gxfeed = 1, dcache = 1, movief = 1, romcache = 1, mathrst = 1, skip43 = 1, gxpack = 1, guard = 0, rectn = 1, psetup = 1, shfast = 1, steal = 1, gxwhole = 1, gxneon = 1, inplace = 1, texwait = 0, wdepth = 1, mtxneon = 1, tsort = 1, cardnat = 1, farfix = 1, lcache = 2, fog = 1, osplit = 1, defer = 1, nat3d = 1, dsort = 1, sndsleep = 1, r3dps = 1;
++    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 2, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1, nativehot = 1, gxblock = 1, r3dcore3 = 1, saveasync = 1, gxhle = 1, nmemcpy = 1, twod = 1, vramcow = 1, gxfast = 1, mtxnat = 1, ftimers = 1, cardinst = 1, smallpos = 0, halfsmall = 1, gxcmd = 1, gxfeed = 1, dcache = 1, movief = 1, romcache = 1, mathrst = 1, skip43 = 1, gxpack = 1, guard = 0, rectn = 1, psetup = 1, shfast = 1, steal = 1, gxwhole = 1, gxneon = 1, inplace = 1, texwait = 0, wdepth = 1, mtxneon = 1, tsort = 1, cardnat = 1, farfix = 1, lcache = 2, fog = 1, osplit = 1, defer = 1, nat3d = 1, dsort = 1, sndsleep = 1, r3dps = 1, vbnowait = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc, &nativehot, &gxblock, &r3dcore3, &saveasync, &gxhle, &nmemcpy, &twod, &vramcow, &gxfast, &mtxnat, &ftimers, &cardinst, &smallpos, &halfsmall, &gxcmd, &gxfeed, &dcache, &movief, &romcache, &mathrst, &skip43, &gxpack, &guard, &rectn, &psetup, &shfast, &steal, &gxwhole, &gxneon, &inplace, &texwait, &wdepth, &mtxneon, &tsort, &cardnat, &farfix, &lcache, &fog, &osplit, &defer, &nat3d, &dsort, &sndsleep, &r3dps);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc, &nativehot, &gxblock, &r3dcore3, &saveasync, &gxhle, &nmemcpy, &twod, &vramcow, &gxfast, &mtxnat, &ftimers, &cardinst, &smallpos, &halfsmall, &gxcmd, &gxfeed, &dcache, &movief, &romcache, &mathrst, &skip43, &gxpack, &guard, &rectn, &psetup, &shfast, &steal, &gxwhole, &gxneon, &inplace, &texwait, &wdepth, &mtxneon, &tsort, &cardnat, &farfix, &lcache, &fog, &osplit, &defer, &nat3d, &dsort, &sndsleep, &r3dps, &vbnowait);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -375,6 +375,7 @@ static void load_settings(void) {
+     g_vita_defer_sort = dsort != 0;
+     g_vita_snd_sleep = sndsleep != 0;
+     g_vita_r3d_ps_help = r3dps != 0;
++    g_vita_vb_nowait = vbnowait != 0;
+     (void)steal; g_vita_2d_steal = 0;      /* v067: off (scrambled picture) */
+     g_vita_rect_native = rectn != 0;
+     g_vita_2d_two = twod < 0 || twod > 2 ? 1 : twod;
+@@ -398,7 +399,7 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 79 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, small_corner, g_vita_2d_halfsmall, g_vita_gx_cmd_native, g_vita_gx_feed, g_vita_dcache, g_vita_movie_filter, g_vita_rom_cache, g_vita_math_restore, g_vita_skip43, g_vita_gx_pack, g_vita_guard, g_vita_rect_native, g_vita_ps, g_vita_shadow_fast, g_vita_2d_steal, g_vita_gx_whole, g_vita_gx_neon, g_vita_r3d_inplace, g_vita_tex_vram_wait, g_vita_wdepth, g_vita_mtx_neon, g_vita_tsort, g_vita_card_native, g_vita_farfix, g_vita_gx_lcache, g_vita_fog, g_vita_opaque_split, g_vita_defer_build, g_vita_native3d, g_vita_defer_sort, g_vita_snd_sleep, g_vita_r3d_ps_help);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 80 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, small_corner, g_vita_2d_halfsmall, g_vita_gx_cmd_native, g_vita_gx_feed, g_vita_dcache, g_vita_movie_filter, g_vita_rom_cache, g_vita_math_restore, g_vita_skip43, g_vita_gx_pack, g_vita_guard, g_vita_rect_native, g_vita_ps, g_vita_shadow_fast, g_vita_2d_steal, g_vita_gx_whole, g_vita_gx_neon, g_vita_r3d_inplace, g_vita_tex_vram_wait, g_vita_wdepth, g_vita_mtx_neon, g_vita_tsort, g_vita_card_native, g_vita_farfix, g_vita_gx_lcache, g_vita_fog, g_vita_opaque_split, g_vita_defer_build, g_vita_native3d, g_vita_defer_sort, g_vita_snd_sleep, g_vita_r3d_ps_help, g_vita_vb_nowait);
+     fclose(file);
+ }
+ 
+@@ -600,7 +601,7 @@ enum {
+     M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES,                /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+-    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_VIDEORC, M_NATIVEHOT, M_GXBLOCK, M_R3DCORE3, M_SMALLPOS, M_HALFSMALL, M_SAVEASYNC, M_GXHLE, M_NMEMCPY, M_2DTWO, M_VRAMCOW, M_GXCMD, M_GXFEED, M_DCACHE, M_MOVIEF, M_ROMCACHE, M_MATHRST, M_SKIP43, M_GXPACK, M_GUARD, M_RECTN, M_PSETUP, M_SHFAST, M_STEAL, M_GXWHOLE, M_GXNEON, M_INPLACE, M_TEXWAIT, M_WDEPTH, M_MTXNEON, M_TSORT, M_CARDNAT, M_FARFIX, M_LCACHE, M_FOG, M_OSPLIT, M_DEFER, M_NAT3D, M_DSORT, M_SNDSLEEP, M_R3DPS, M_GXFAST, M_MTXNAT, M_FTIMERS, M_CARDINST, M_REAR, M_RENDERER, M_COUNT
++    M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_VIDEORC, M_NATIVEHOT, M_GXBLOCK, M_R3DCORE3, M_SMALLPOS, M_HALFSMALL, M_SAVEASYNC, M_GXHLE, M_NMEMCPY, M_2DTWO, M_VRAMCOW, M_GXCMD, M_GXFEED, M_DCACHE, M_MOVIEF, M_ROMCACHE, M_MATHRST, M_SKIP43, M_GXPACK, M_GUARD, M_RECTN, M_PSETUP, M_SHFAST, M_STEAL, M_GXWHOLE, M_GXNEON, M_INPLACE, M_TEXWAIT, M_WDEPTH, M_MTXNEON, M_TSORT, M_CARDNAT, M_FARFIX, M_LCACHE, M_FOG, M_OSPLIT, M_DEFER, M_NAT3D, M_DSORT, M_SNDSLEEP, M_R3DPS, M_VBNOWAIT, M_GXFAST, M_MTXNAT, M_FTIMERS, M_CARDINST, M_REAR, M_RENDERER, M_COUNT
+ };
+ static const char* item_name(int id) {
+     switch (id) {
+@@ -692,6 +693,7 @@ static const char* item_name(int id) {
+     case M_DSORT: return "Polygons sorted on the 3D thread";
+     case M_SNDSLEEP: return "Sound worker sleeps when idle";
+     case M_R3DPS: return "3D thread helps polygon setup";
++    case M_VBNOWAIT: return "VBlank without waiting for 3D";
+     case M_GXFAST: return "Faster polygon setup";
+     case M_MTXNAT: return "Native matrix copies";
+     case M_FTIMERS: return "Fast timers";
+@@ -791,6 +793,7 @@ static const char* item_value(int id) {
+     case M_DSORT: return on_off(g_vita_defer_sort);
+     case M_SNDSLEEP: return on_off(g_vita_snd_sleep);
+     case M_R3DPS: return on_off(g_vita_r3d_ps_help);
++    case M_VBNOWAIT: return on_off(g_vita_vb_nowait);
+     case M_GXFAST: return on_off(g_vita_gx_fast);
+     case M_MTXNAT: return on_off(g_vita_mtx_native);
+     case M_FTIMERS: return on_off(g_vita_fast_timers);
+@@ -890,6 +893,7 @@ static void item_change(int id, int left) {
+     case M_DSORT: g_vita_defer_sort = !g_vita_defer_sort; break;
+     case M_SNDSLEEP: g_vita_snd_sleep = !g_vita_snd_sleep; break;
+     case M_R3DPS: g_vita_r3d_ps_help = !g_vita_r3d_ps_help; break;
++    case M_VBNOWAIT: g_vita_vb_nowait = !g_vita_vb_nowait; break;
+     case M_GXFAST: g_vita_gx_fast = !g_vita_gx_fast; break;
+     case M_MTXNAT: g_vita_mtx_native = !g_vita_mtx_native; break;
+     case M_FTIMERS: g_vita_fast_timers = !g_vita_fast_timers; break;
+@@ -1343,6 +1347,10 @@ void frontend_frame(void) {
+         vita_log("v078 sound worker sleeps when idle %d: %u sleeps; polygon setup thread raised at VBlank %u times; 3D thread helps polygon setup %d: %u batches (since the last report)\n",
+                  g_vita_snd_sleep, g_vita_snd_sleeps, g_vita_ps_boosts, g_vita_r3d_ps_help, g_vita_r3d_ps_n);
+         g_vita_snd_sleeps = g_vita_ps_boosts = g_vita_r3d_ps_n = 0;
++        extern unsigned g_vita_vb_skips, g_vita_vb_forced, g_vita_vb_flushwaits;
++        vita_log("v080 VBlank without waiting for 3D %d: %u VBlanks with the geometry still busy (3D kept), geometry held at SWAP_BUFFERS %u times, %u swaps forced by a full queue (since the last report)\n",
++                 g_vita_vb_nowait, g_vita_vb_skips, g_vita_vb_flushwaits, g_vita_vb_forced);
++        g_vita_vb_skips = g_vita_vb_forced = g_vita_vb_flushwaits = 0;
+         g_vita_farfix_n = g_vita_lc_hits = g_vita_lc_words = g_vita_lc_miss = g_vita_lc_changed = g_vita_lc_busy = 0;
+         g_vita_guard_n = g_vita_guard_dropped = g_vita_rect_n = g_vita_feed_sh_us = g_vita_feed_q_us = 0;
+         g_vita_skip43_polys = g_vita_skip43_rebuilt = g_vita_skip43_lost = g_vita_gx_packs = 0;
