@@ -1553,6 +1553,13 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Cambios: medida de GPU y espera de 8 ms apagadas por defecto (la espera se apaga también en ajustes guardados). El informe de cuelgue dice ahora la fase de la presentación (1 inicio, 2 esperando al hilo 3D, 3 esperando el cerrojo GL, 4-5 composición / glFinish, 6 entrega del swap) y la del hilo 3D (1 esperando, 2-3 swap, 4 esperando la construcción, 5 cerrojo GL, 6 dibujo, 7 glFinish, 8 hecho), y los trabajos pendiente/en curso. Línea del log hasta 1024 caracteres.
 - Siguiente: bajar el trabajo de la GPU (resolución del 3D como opción, composición, doble pasada de lo translúcido, niebla).
 
+## v091 (res3d): lo que rompió la v089/v090, y la resolución del 3D
+
+- Log de la v090: "va a trompicones": 10-37 imágenes mostradas por informe (2-7 por segundo), 110-140 descartadas. El hilo 3D tarda 4-5 s por informe "dibujando" (v088: ~1,4 s). Causa: "Sound above the 3D thread" (v089): en el núcleo 3 el hilo de sonido (+6) quitaba la CPU al hilo 3D (+8), que además hace los swaps; con el 3D casi siempre ocupado, la presentación descartaba casi todo. (En la v089 la espera de 8 ms lo tapaba en parte.) Los cortes de sonido sí desaparecieron.
+- Arreglo: la opción vuelve a estar apagada por defecto (también en ajustes guardados). El sonido mantiene la prioridad de antes (+20).
+- Nueva opción en Ajustes: "3D resolution" 100/85/75/67/50 %: el 3D se dibuja a esa parte de la resolución (mínimo la del DS) y se escala con filtro lineal. La línea "v029 3D ... target WxH" del log da el tamaño real.
+- Pendiente de comprobar: la composición 2D+3D se hace al tamaño del 3D (v047/v048); si el texto se ve menos nítido con menos del 100 %, separar la composición del tamaño del 3D.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
