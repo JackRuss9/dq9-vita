@@ -1335,6 +1335,19 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Hipótesis: con w-buffer, la profundidad era w, y la GPU interpola la profundidad linealmente en pantalla, cosa que w no es (1/w sí). En un polígono grande, la profundidad se hunde y se ve lo que hay detrás. Ahora, en fotogramas con w-buffer, zn = 1 - wmin/w: lineal en pantalla como 1/w y en el mismo orden que w (wmin es el mínimo del fotograma). Opción "Exact w-buffer depth". El log cuenta los fotogramas con w-buffer: si el campo no usa w-buffer, la causa es otra.
 - MaterialBindProc y BoneMatrixDataSubmissionProc_Type2 son envoltorios finos de SubmitCommandToGeometryFifo, que ya es nativo. Su tiempo estaba en los productos de matrices de la copia del hilo del juego (y del núcleo de geometría). Hacer nativas las dos funciones no daría casi nada. Ahora mult4x4/4x3/3x3/translate van con NEON (vmull/vmlal/vshrn, mismas sumas de 64 bits y mismo truncado), en los dos hilos. Opción "NEON matrices".
 
+## v073: orden DS de los translúcidos y lecturas de cartucho nativas
+
+- **DS order for translucent** (`g_vita_tsort`, on): en el modo panorámico los polígonos translúcidos
+  se ordenaban por la Y de la lista ancha, que no coincide con la de la lista 4:3 de la DS (la que usa
+  el renderer por software, el único que quitaba el "río en la ladera" del mapa). Ahora la clave de orden
+  se calcula con la Y que tendría el polígono en la lista 4:3 (recorte y proyección como la DS).
+  Log: polígonos reordenados así. El v072 confirmó 0 cuadros con w-buffer: no era la profundidad.
+- **Native card reads** (`g_vita_card_native`, on): ReadBlocksFromCartridge (EUR 020d0bf8) leía cada
+  bloque de 512 bytes del puerto de datos palabra a palabra (4-5 % del hilo del juego en el mapa,
+  más al cargar). Con el cartucho instantáneo, el bloque va directo del buffer a su sitio; comando,
+  arranque y contabilidad como el juego; el caso desalineado sigue por func_020d085c.
+  Host: mismas imágenes salvo animaciones desplazadas por tiempo, save igual salvo tiempo de juego.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
