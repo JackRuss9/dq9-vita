@@ -1492,6 +1492,20 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Arreglo (opción "Geometry released without waiting"): la liberación pone at_flush 0 y después go, y vuelve; el núcleo sigue cuando acaba su lote. El núcleo sólo vuelve a retenerse (go 0, at_flush 1) después de ver ese go. at_flush ya no lo borra el núcleo al salir (sólo en su vigilante de 100 ms).
 - Siguientes: alimentación de la geometría más barata (efecto neto de las listas de la caché sobre las matrices), ARM7 en otro hilo, 2D finish (polygon setup fuera del núcleo 1 o líneas 2D A en el núcleo de geometría mientras está retenido; "2D lines on geometry core" sigue desactivado por la imagen rota de la v067).
 
+## v085 (localregs): el código del juego con sus registros en variables locales
+
+- Pregunta: el código del juego (14,5 ms por frame en escenas pesadas) es lo que más pesa; ¿se puede acelerar? Sí, el propio código recompilado: es el programa ARM9 traducido a C, y cómo está escrito ese C decide cuánto trabajo hace la Vita por cada instrucción del DS.
+- Problema: los registros ARM y los flags vivían en la estructura `Cpu` en memoria. Cada `cmp` escribía 4 flags en memoria, y muchos registros se guardaban y releían alrededor de cada acceso a memoria (el compilador no puede saber que una escritura en la RAM del DS no toca la estructura).
+- Cambio (generador, `recomp/build.py --local-regs`, función `localize`): cada función copia la `Cpu` a una variable local `L_` al entrar; GCC la reparte en registros de la Vita y elimina los flags que nadie lee. La `Cpu` real se actualiza:
+  - en llamadas a código del juego (funciones recompiladas, dispatch, wrap, HLE): sólo lo que el convenio de llamada ARM deja ver o cambiar (r0-r3, sp, lr; vuelven r0-r3 y flags). r4-r11 se quedan en las locales del que llama: el llamado los guarda y restaura, y cada función confía en su propia copia;
+  - saltos de cola, BIOS, CP15, cambios de modo y la comprobación de tiempo: todo, en los dos sentidos;
+  - al volver: r0-r3 y sp.
+  - La función "flat" (decodificador de vídeo) no se toca.
+- Verificación en PC: 3600 frames con la partida del usuario (iglesia de Stornway hasta el mapa, 73.333 cambios de hilo): huella de cada frame idéntica a la de antes (también con la versión que guardaba todo).
+- Código ARM de las funciones más usadas (main_11, -O2): MaterialBindProc 1554 → 981 instrucciones (stores 290 → 98), RenderCommand_6 1558 → 999, GetMatrixFromIndex 344 → 244, BoneMatrix 338 → 300. El código total apenas cambia.
+- Sin opción de menú: es cómo se genera el código (haría falta el doble de código para elegir). La comparación es v084 frente a v085 en el mismo sitio. El log dice "v085 game code with its registers in locals: 1".
+- Para construirla: generar con `--local-regs` a `build/recomp_rl` y `make -f vita/build.mk GEN=build/recomp_rl GENDIR=genrl ...`.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

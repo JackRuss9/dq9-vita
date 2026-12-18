@@ -1,0 +1,303 @@
+diff --git a/recomp/build.py b/recomp/build.py
+index e07025f..9388480 100644
+--- a/recomp/build.py
++++ b/recomp/build.py
+@@ -223,6 +223,7 @@ class Recompiler:
+         self.mods = mods
+         self.by_name = {m.name: m for m in mods}
+         self.stats = defaultdict(int)
++        self.local_regs = False
+         self.tags = {}             # (module, call address) -> tag: see --tags
+         self.problems = []
+         self.pending = []
+@@ -654,6 +655,8 @@ class Recompiler:
+                        "if ((flat_tgt & ~1u) == (entry_lr & ~1u)) return; flat_escape(c, flat_tgt, flat_from); return; }")
+         out.append("}")
+         self.stats["functions"] += 1
++        if self.local_regs and not flat:
++            out = localize(out)
+         return "\n".join(out)
+ 
+     def all_funcs(self):
+@@ -662,6 +665,86 @@ class Recompiler:
+                 yield m.funcs[a]
+ 
+ 
++
++# v085 LOCAL REGISTERS: the ARM registers and flags of a function live in a local copy of
++# the Cpu (L_), which GCC splits into machine registers: before, every c->r[] was memory
++# that each store to the DS's RAM could alias, so it was reloaded and stored again around
++# every instruction, and every compare wrote four flags to memory. The real Cpu (cpu_) is
++# brought up to date before any call out of the function (other functions, dispatch, the
++# BIOS, CP15, the budget check) and read back after it, and before every return.
++LOCAL_INLINE = {"sub_s", "nz", "add_s", "adc_s", "sbc_s", "add_q", "sat_add", "sat_sub", "CPSR_GET",
++                "lsl_rc", "lsr_rc", "asr_rc", "ror_rc"}
++_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\(c(?=[,)])")
++
++
++def _localize_line(t):
++    out = []
++    pos = 0
++    while True:
++        m = _CALL_RE.search(t, pos)
++        if not m:
++            out.append(t[pos:])
++            break
++        name = m.group(1)
++        if name in LOCAL_INLINE:
++            out.append(t[pos:m.end()])
++            pos = m.end()
++            continue
++        # the whole call: up to its closing parenthesis
++        i = m.end()
++        depth = 1
++        while depth:
++            ch = t[i]
++            if ch == "(":
++                depth += 1
++            elif ch == ")":
++                depth -= 1
++            i += 1
++        args = t[m.end():i - 1]                      # ", x, y" or ""
++        args = _localize_line(args)
++        call = f"{name}(cpu_{args})"
++        game = name.startswith(("fn_", "wrap_", "hle_")) or name == "dispatch_call"
++        OUT, IN = ("RL_OUT_C()", "RL_IN_C()") if game else ("RL_OUT()", "RL_IN()")
++        j = i
++        while j < len(t) and t[j] == " ":
++            j += 1
++        pre = (("".join(out)) + t[pos:m.start()]).rstrip()
++        stmt = (not pre) or pre.endswith("*/") or pre[-1] not in "=(,+-*/&|^<>!~"
++        out.append(t[pos:m.start()])
++        if stmt and j < len(t) and t[j] == ";":
++            rest = t[j + 1:]
++            if rest.lstrip().startswith("return;"):  # a tail call: nothing to read back
++                k = rest.index("return;") + len("return;")
++                out.append(f"{{ RL_OUT(); {call}; RL_TAILRET }}")   # (a tail jump: everything)
++                pos_t = rest[k:]
++                t = pos_t
++                pos = 0
++                continue
++            out.append(f"{{ {OUT}; {call}; {IN}; }}")
++            t = t[j + 1:]
++            pos = 0
++        else:
++            out.append(f"({{ {OUT}; uint32_t rl_t = {call}; {IN}; rl_t; }})")
++            t = t[i:]
++            pos = 0
++    res = "".join(out)
++    return res
++
++
++def localize(lines):
++    """lines: emit_func's output (header: comment, signature, RECOMP_ENTER, entry_lr)."""
++    sig = lines[1]
++    assert sig.endswith("(Cpu* c) {"), sig
++    new = [lines[0], sig.replace("(Cpu* c) {", "(Cpu* cpu_) {"),
++           "    { Cpu* const c = cpu_;" + lines[2].strip()[0:] + " }",
++           "    Cpu L_; Cpu* const c = &L_; rl_load(c, cpu_); RL_DECL_CYC();"]
++    for ln in lines[3:]:
++        ln = ln.replace("RECOMP_LOOP()", "RL_LOOP()").replace("RECOMP_CYC(", "RL_CYC(")
++        ln = _localize_line(ln)
++        ln = ln.replace("return;", "RL_RET;").replace("RL_TAILRET", "return;")
++        new.append(ln)
++    return new
++
+ PRELUDE = '#include "cpu.h"\n#include "funcs.h"\n\n'
+ 
+ 
+@@ -695,6 +778,7 @@ def main():
+     ap.add_argument("--patch", help="file listing '<module> <addr> <new 32-bit ARM word>' instruction overrides (e.g. removing anti-piracy traps)")
+     ap.add_argument("--wrap", help="file listing '<module> <addr> [name]' functions recompiled as <cname>_orig: the runtime provides <cname> (or, named, wrap_<name>, which calls wrap_<name>_orig), around the game's own code")
+     ap.add_argument("--tags", help="file listing '<module> <call addr> <tag>': the 3D drawn during these calls carries the tag (e.g. the stylus arrow, hidden while walking with a stick); the game's code is unchanged")
++    ap.add_argument("--local-regs", action="store_true", help="v085: the registers and flags of each function in locals (see localize)")
+     args = ap.parse_args()
+ 
+     mods = load_modules(args.extract, args.config)
+@@ -712,6 +796,7 @@ def main():
+                 f.flat = len(line) == 5 and line[4] == "flat"
+                 m.funcs[addr] = f
+     rc = Recompiler(mods)
++    rc.local_regs = args.local_regs
+     if args.tags:
+         for line in open(args.tags):
+             line = line.split("#")[0].split()
+@@ -763,8 +848,10 @@ def main():
+             body = rc.emit_func(fn)
+             if (fn.module.name, fn.addr) in wrap:     # the runtime's fn calls this one (hooks around it)
+                 sig = f"void {fn.cname}(Cpu* c)"
++                if sig not in body:
++                    sig = f"void {fn.cname}(Cpu* cpu_)"
+                 assert sig in body, sig
+-                body = body.replace(sig, f"void {fn.cname}_orig(Cpu* c)", 1)
++                body = body.replace(sig, sig.replace(fn.cname, fn.cname + "_orig"), 1)
+                 name = wrap[(fn.module.name, fn.addr)]
+                 if name:      # named: the runtime's wrap_<name>, whatever the address is in this ROM (the European one moves)
+                     body += (f"\n/* {fn.name}: watched by the runtime's wrap_{name} */\n"
+@@ -796,7 +883,9 @@ def main():
+             files.append(path)
+ 
+     with write_if_changed(os.path.join(args.out, "dispatch_table.c")) as f:
+-        f.write('#include "funcs.h"\n#include "dispatch.h"\n\nconst RecompFunc g_recomp_funcs[] = {\n')
++        f.write('#include "funcs.h"\n#include "dispatch.h"\n\n')
++        f.write(f"const int g_recomp_local_regs = {1 if args.local_regs else 0};   /* v085 */\n")
++        f.write('const RecompFunc g_recomp_funcs[] = {\n')
+         for fn in funcs:
+             size = 0 if getattr(fn, "interpreted", False) else fn.size
+             f.write(f"    {{ {fn.module.ovl_id}, {h(fn.addr | fn.thumb)}, {size}, {fn.cname}, \"{fn.name}\" }},\n")
+diff --git a/runtime/cpu.h b/runtime/cpu.h
+index 35c9306..8264351 100644
+--- a/runtime/cpu.h
++++ b/runtime/cpu.h
+@@ -157,45 +157,45 @@ static inline uint32_t ror_rc(uint32_t v, uint32_t s, uint32_t cin, uint32_t* co
+ }
+ 
+ /* Arithmetic with flag updates. */
+-static inline uint32_t add_s(Cpu* c, uint32_t a, uint32_t b) {
++static inline __attribute__((always_inline)) uint32_t add_s(Cpu* c, uint32_t a, uint32_t b) {
+     uint32_t r = a + b;
+     c->n = r >> 31; c->z = r == 0; c->cf = r < a; c->v = ((a ^ r) & (b ^ r)) >> 31;
+     return r;
+ }
+-static inline uint32_t adc_s(Cpu* c, uint32_t a, uint32_t b, uint32_t cin) {
++static inline __attribute__((always_inline)) uint32_t adc_s(Cpu* c, uint32_t a, uint32_t b, uint32_t cin) {
+     uint64_t w = (uint64_t)a + b + cin; uint32_t r = (uint32_t)w;
+     c->n = r >> 31; c->z = r == 0; c->cf = (uint32_t)(w >> 32); c->v = ((a ^ r) & (b ^ r)) >> 31;
+     return r;
+ }
+-static inline uint32_t sub_s(Cpu* c, uint32_t a, uint32_t b) {
++static inline __attribute__((always_inline)) uint32_t sub_s(Cpu* c, uint32_t a, uint32_t b) {
+     uint32_t r = a - b;
+     c->n = r >> 31; c->z = r == 0; c->cf = a >= b; c->v = ((a ^ b) & (a ^ r)) >> 31;
+     return r;
+ }
+-static inline uint32_t sbc_s(Cpu* c, uint32_t a, uint32_t b, uint32_t cin) {
++static inline __attribute__((always_inline)) uint32_t sbc_s(Cpu* c, uint32_t a, uint32_t b, uint32_t cin) {
+     uint32_t borrow = !cin; uint32_t r = a - b - borrow;
+     c->n = r >> 31; c->z = r == 0; c->cf = (uint64_t)a >= (uint64_t)b + borrow; c->v = ((a ^ b) & (a ^ r)) >> 31;
+     return r;
+ }
+-static inline uint32_t nz(Cpu* c, uint32_t r) { c->n = r >> 31; c->z = r == 0; return r; }
++static inline __attribute__((always_inline)) uint32_t nz(Cpu* c, uint32_t r) { c->n = r >> 31; c->z = r == 0; return r; }
+ 
+ /* ARMv5 LDR from an unaligned address rotates the loaded word. */
+ static inline __attribute__((always_inline)) uint32_t ldr_word(uint32_t addr) { return ror32(mem_read32(addr & ~3u), (addr & 3) * 8); }
+ 
+ /* DSP extension helpers (ARMv5TE). */
+-static inline uint32_t sat_add(Cpu* c, uint32_t a, uint32_t b) {
++static inline __attribute__((always_inline)) uint32_t sat_add(Cpu* c, uint32_t a, uint32_t b) {
+     int64_t r = (int64_t)(int32_t)a + (int32_t)b;
+     if (r > 0x7FFFFFFF) { c->q = 1; return 0x7FFFFFFF; }
+     if (r < -0x7FFFFFFFLL - 1) { c->q = 1; return 0x80000000u; }
+     return (uint32_t)r;
+ }
+-static inline uint32_t sat_sub(Cpu* c, uint32_t a, uint32_t b) {
++static inline __attribute__((always_inline)) uint32_t sat_sub(Cpu* c, uint32_t a, uint32_t b) {
+     int64_t r = (int64_t)(int32_t)a - (int32_t)b;
+     if (r > 0x7FFFFFFF) { c->q = 1; return 0x7FFFFFFF; }
+     if (r < -0x7FFFFFFFLL - 1) { c->q = 1; return 0x80000000u; }
+     return (uint32_t)r;
+ }
+-static inline uint32_t add_q(Cpu* c, uint32_t a, uint32_t b) {
++static inline __attribute__((always_inline)) uint32_t add_q(Cpu* c, uint32_t a, uint32_t b) {
+     uint32_t r = a + b;
+     if (((a ^ r) & (b ^ r)) >> 31) c->q = 1;
+     return r;
+@@ -230,6 +230,62 @@ void gx_tag_end(int previous);
+ #define RECOMP_ENTER(a) do { g_vita_cur_fn = (a); g_vita_cur_lr = c->r[14]; if (__builtin_expect(g_cyc >= CYC_SYNC, 0)) recomp_budget_expired(c); RECOMP_TRACE_HOOK(a); } while (0)
+ #define RECOMP_LOOP() do { if (__builtin_expect(g_cyc >= CYC_SYNC, 0)) recomp_loop_expired(c); } while (0)
+ 
++/* v085 LOCAL REGISTERS (recomp/build.py --local-regs, localize): L_ is the function's own
++ * copy of the registers and flags; cpu_ the real Cpu, current before any call out and every
++ * return. RL_CYC_LOCAL: the cycle count too (one add to g_cyc per call out, not per run). */
++static inline __attribute__((always_inline)) void rl_load(Cpu* l, const Cpu* s) {        /* (entry) */
++    l->r[0] = s->r[0]; l->r[1] = s->r[1]; l->r[2] = s->r[2]; l->r[3] = s->r[3];
++    l->r[4] = s->r[4]; l->r[5] = s->r[5]; l->r[6] = s->r[6]; l->r[7] = s->r[7];
++    l->r[8] = s->r[8]; l->r[9] = s->r[9]; l->r[10] = s->r[10]; l->r[11] = s->r[11];
++    l->r[12] = s->r[12]; l->r[13] = s->r[13]; l->r[14] = s->r[14]; l->r[15] = s->r[15];
++    l->n = s->n; l->z = s->z; l->cf = s->cf; l->v = s->v; l->q = s->q; l->cpsr_ctl = s->cpsr_ctl;
++}
++static inline __attribute__((always_inline)) void rl_store_all(Cpu* d, const Cpu* l) {
++    d->r[0] = l->r[0]; d->r[1] = l->r[1]; d->r[2] = l->r[2]; d->r[3] = l->r[3];
++    d->r[4] = l->r[4]; d->r[5] = l->r[5]; d->r[6] = l->r[6]; d->r[7] = l->r[7];
++    d->r[8] = l->r[8]; d->r[9] = l->r[9]; d->r[10] = l->r[10]; d->r[11] = l->r[11];
++    d->r[12] = l->r[12]; d->r[13] = l->r[13]; d->r[14] = l->r[14]; d->r[15] = l->r[15];
++    d->n = l->n; d->z = l->z; d->cf = l->cf; d->v = l->v; d->q = l->q; d->cpsr_ctl = l->cpsr_ctl;
++}
++/* Around a CALL to game code (a recompiled function, dispatch, a wrap or HLE function), only
++ * what the ARM calling convention lets the callee see or change: r0-r3, sp and lr out, r0-r3
++ * (and the flags) back. r4-r11 stay in the caller's locals: a callee saves and restores them,
++ * and each function trusts its own copy, so cpu_->r[4..11] is only current at a function's
++ * entry. Tail jumps, the BIOS, CP15, mode changes and the time check: everything both ways.
++ * (Build with RL_ALL: everything around every call.) */
++#ifndef RL_ALL
++static inline __attribute__((always_inline)) void rl_store_call(Cpu* d, const Cpu* l) {
++    d->r[0] = l->r[0]; d->r[1] = l->r[1]; d->r[2] = l->r[2]; d->r[3] = l->r[3];
++    d->r[13] = l->r[13]; d->r[14] = l->r[14];
++}
++static inline __attribute__((always_inline)) void rl_back_call(Cpu* l, const Cpu* s) {
++    l->r[0] = s->r[0]; l->r[1] = s->r[1]; l->r[2] = s->r[2]; l->r[3] = s->r[3];
++    l->n = s->n; l->z = s->z; l->cf = s->cf; l->v = s->v; l->q = s->q;
++}
++static inline __attribute__((always_inline)) void rl_store_ret(Cpu* d, const Cpu* l) {
++    d->r[0] = l->r[0]; d->r[1] = l->r[1]; d->r[2] = l->r[2]; d->r[3] = l->r[3]; d->r[13] = l->r[13];
++}
++#else
++#define rl_store_call rl_store_all
++#define rl_back_call rl_load
++#define rl_store_ret rl_store_all
++#endif
++#ifdef RL_CYC_LOCAL
++#define RL_DECL_CYC() uint32_t cyc_ = 0
++#define RL_CYC(n) (cyc_ += (n))
++#define RL_FLUSH_CYC() (g_cyc += cyc_, cyc_ = 0)
++#else
++#define RL_DECL_CYC() ((void)0)
++#define RL_CYC(n) (g_cyc += (n))
++#define RL_FLUSH_CYC() ((void)0)
++#endif
++#define RL_IN() rl_load(c, cpu_)
++#define RL_OUT() (rl_store_all(cpu_, c), RL_FLUSH_CYC())
++#define RL_IN_C() rl_back_call(c, cpu_)
++#define RL_OUT_C() (rl_store_call(cpu_, c), RL_FLUSH_CYC())
++#define RL_RET do { rl_store_ret(cpu_, c); RL_FLUSH_CYC(); return; } while (0)
++#define RL_LOOP() do { RL_FLUSH_CYC(); if (__builtin_expect(g_cyc >= CYC_SYNC, 0)) { RL_OUT(); recomp_loop_expired(cpu_); RL_IN(); } } while (0)
++
+ #define COND_EQ (c->z)
+ #define COND_NE (!c->z)
+ #define COND_CS (c->cf)
+diff --git a/vita/build.mk b/vita/build.mk
+index f55e165..6a9ad99 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v084$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v085$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index fc18a56..3fb6b0d 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -260,7 +260,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.84, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.85, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -1377,6 +1377,8 @@ void frontend_frame(void) {
+                  g_vita_vb_nowait, g_vita_vb_skips, g_vita_vb_flushwaits, g_vita_vb_forced, g_vita_vb_timeouts, g_vita_vb_rel_timeouts, g_vita_hang_reports);
+         vita_log("v083 3D of drawn frames early %d: %u lists sent at a drawn frame's start; frame skip follows the 3D %d: %u frames drawn one early (since the last report)\n",
+                  g_vita_r3d_early, g_vita_r3d_early_n, g_vita_skip_follow3d, g_vita_skip_followed);
++        {   extern const int g_recomp_local_regs __attribute__((weak));
++            vita_log("v085 game code with its registers in locals: %d\n", &g_recomp_local_regs ? g_recomp_local_regs : -1); }
+         vita_log("v084 geometry released without waiting %d: %u releases (since the last report)\n", g_vita_vb_relfast, g_vita_vb_relfast_n);
+         g_vita_vb_relfast_n = 0;
+         g_vita_r3d_early_n = g_vita_skip_followed = 0;
