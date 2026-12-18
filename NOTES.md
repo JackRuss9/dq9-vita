@@ -1322,6 +1322,13 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Transformación de vértices con NEON en `submit_vertex`: vshll/vmlal/vshrn, las mismas sumas de 64 bits y el mismo truncado. Opción "NEON vertices".
 - Glitch del monte con la textura del agua (foto del usuario en el mapa): aún sin diagnosticar. El hash rápido recorre todos los bytes, así que una colisión es poco probable. Hay que comprobarlo apagando, una a una, Fast texture check, Polygon setup on second core y 4:3 polygons only when needed.
 
+## v071: polígonos construidos en su sitio y texturas 3D de su propio fotograma
+
+- Log v070: 69 informes, media 51,4 fps. En el mapa, el núcleo de geometría baja al 52–57 % (antes ~64 %). La GPU no es el freno: el hilo de dibujo 3D dibuja ~1,4 s por informe (~20 % del núcleo 3), sin presentaciones saltadas y con esperas de VSync pequeñas. El freno es el hilo del juego: código del juego ~61 % (dibujo de modelos ~25–30 %), "building the GPU frame" ~8 % (0,64 s por informe), espera a la geometría ~7 %, espera al 2D ~7 %.
+- Polígonos construidos en su sitio: gl_frame construía los polígonos en g_gl_polys y render() los copiaba todos (~2000 × ~400 bytes) a un búfer de trabajo. Ahora gl_frame reserva antes el búfer (`vita_r3d_reserve`) y los construye directamente allí. Opción "Polygons built in place".
+- El río en la ladera: con el renderizador por software no sale, así que es cosa de la ruta GPU. Hipótesis: el hilo 3D dibuja el fotograma N (y lee sus texturas de la VRAM) mientras el juego ya corre el N+1. El campo carga texturas por streaming: el juego cambia VRAMCNT de un banco de textura o paleta de textura (MST 3) y escribe las nuevas, y el fotograma N lee las del N+1. Ahora, antes de que cambie VRAMCNT de un banco que es o pasa a ser de textura (A–G, MST 3), se dibuja el 3D pendiente (`render_flush(0)`). Opción "3D textures of their own frame". Falta que el usuario lo confirme.
+- Log v071: fotogramas construidos en su sitio, y esperas y tiempo por cambios de banco de textura.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
