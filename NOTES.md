@@ -1506,6 +1506,15 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Sin opción de menú: es cómo se genera el código (haría falta el doble de código para elegir). La comparación es v084 frente a v085 en el mismo sitio. El log dice "v085 game code with its registers in locals: 1".
 - Para construirla: generar con `--local-regs` a `build/recomp_rl` y `make -f vita/build.mk GEN=build/recomp_rl GENDIR=genrl ...`.
 
+## v086 (gamehelp2d): el hilo del juego dibuja líneas 2D mientras espera
+
+- Log de la v085 (registros en locales): funciona sin fallos. En las escenas pesadas del mapa (~9 M palabras de geometría por informe), tiempo por frame de las funciones más usadas, v084 → v085: MaterialBindProc 1,24 → 1,03 ms, SendQueuedDataToGeometryFifo 1,37 → 1,16, BoneMatrix 0,83 → 0,76, RenderCommand_6 0,44 → 0,37, RenderCommand_11 0,39 → 0,32: el código recompilado va un ~15 % más rápido.
+- Pero los fps no suben: lo ganado se va en "VBlank: 2D finish" (2,4 → 2,9 ms por frame; 14-17 % del hilo del juego). El juego llega antes al VBlank y espera más a las últimas líneas 2D: llegan todas de golpe al final del frame, y las mitades del motor B asignadas al núcleo de geometría esperan a que acabe su lote de comandos 3D (el hilo 2D sólo está ocupado ~25 %).
+- Cambio (opción "Game thread helps the 2D"): mientras espera, el hilo del juego coge líneas por el final más nuevo: primero mitades del motor B, luego líneas enteras que el hilo 2D aún no ha alcanzado. Cada mitad se reclama con CAS (`claim_b`, nuevo; `claim` ya existía), y "B terminadas" se cuenta aparte (`s_b_fin`) porque ya no acaban en orden.
+- Para poder dibujar varias líneas del mismo motor a la vez, cada hilo tiene su propio espacio de trabajo (NSLOT2D = 4: hilo 2D, hilo del motor B, núcleo de geometría, hilo del juego): línea compuesta, capas BG y sprites, `synth`/`osynth` del texto HD, tinta. Las listas compartidas del texto HD van tras un cerrojo (`TXLOCK`). (Esto también arregla la carrera que hizo desactivar "2D lines on geometry core" en la v067; esa opción sigue apagada.)
+- PC: los 3600 frames de prueba siguen idénticos (allí no hay hilos 2D: sólo comprueba que el dibujo no cambia).
+- Log: "v086 game thread helps the 2D 1: N whole lines, N engine B halves, N us drawing".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
