@@ -1502,7 +1502,7 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   - al volver: r0-r3 y sp.
   - La función "flat" (decodificador de vídeo) no se toca.
 - Verificación en PC: 3600 frames con la partida del usuario (iglesia de Stornway hasta el mapa, 73.333 cambios de hilo): huella de cada frame idéntica a la de antes (también con la versión que guardaba todo).
-- Código ARM de las funciones más usadas (main_11, -O2): MaterialBindProc 1554 → 981 instrucciones (stores 290 → 98), RenderCommand_6 1558 → 999, GetMatrixFromIndex 344 → 244, BoneMatrix 338 → 300. El código total apenas cambia.
+- Código ARM de las funciones más usadas (main_11, -O2): MaterialBindProc 1554 → 981 instrucciones (stores 290 → 98), RenderCommand_6 1558 → 999, GetMatrixFromIndex 344 → 244, BoneMatrix 338 → 300. El código total crece un 9 % (13,7 → 14,9 MB: el guardado alrededor de cada llamada); hay que ver en la consola si la caché de instrucciones lo nota.
 - Sin opción de menú: es cómo se genera el código (haría falta el doble de código para elegir). La comparación es v084 frente a v085 en el mismo sitio. El log dice "v085 game code with its registers in locals: 1".
 - Para construirla: generar con `--local-regs` a `build/recomp_rl` y `make -f vita/build.mk GEN=build/recomp_rl GENDIR=genrl ...`.
 
