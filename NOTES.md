@@ -1470,6 +1470,16 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Nuevo: el hilo de muestreo (vita/prof.c) avisa si no termina ningún frame en 1,5 s (no con el menú abierto): dónde está el hilo del juego, la última función ARM9 y el estado de la geometría (`vita_gx_state`: cola escrita/publicada/leída, retención en SWAP_BUFFERS, petición de flush, polygon setup). Hasta 4 avisos por parón.
 - `gx_flush_release` ya no espera sin límite a que la geometría salga de SWAP_BUFFERS (20 ms, aviso "v082 ... slow to leave").
 
+## v083 (follow3d): el 3D de 30 fps y el salto de frames, en fase
+
+- Log de la v082 con "VBlank sin esperar al 3D" activado en juego: no se cuelga. La espera a la geometría en el VBlank baja de 200-530 ms por informe a ~0,4 ms.
+- El aviso "HANG?" del log fue falso: el menú abierto 9 s (el contador no se reiniciaba al cerrar el menú). Corregido.
+- Problema nuevo: el 3D del juego va a 30 fps y, sin la espera, cambia de lista en los frames que el salto de frames ("1 de 2") no dibuja. La lista quedaba en espera (show 0) hasta la presentación, y allí el hilo del juego la dibujaba: "150 drawn at the presentation, the game waited 150 times / 1,7 s" (11 ms por frame; "presentation" 20-23 %, 35-37 fps). Además se construía en el hilo del juego al swap ("frames built by the game thread at the swap 150").
+- Arreglos (con opción cada uno):
+  - "3D of drawn frames early": al empezar un frame que se va a dibujar, la lista en espera pasa al hilo 3D en ese momento (`vita_r3d_frame_drawn`, desde la línea 0).
+  - "Frame skip follows the 3D": si hay una lista nueva esperando y el siguiente frame dibujado tocaba dentro de uno, se dibuja ya; así los frames dibujados se enganchan a los del 3D. Sólo cuando el 3D hace una lista cada 2 frames o menos (si no, anularía el salto de frames).
+- "VBlank sin esperar al 3D" se guarda y se aplica a partir del frame 600 (después de los logos), por si el cuelgue de la v080 en el arranque vuelve.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
