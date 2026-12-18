@@ -1480,6 +1480,18 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   - "Frame skip follows the 3D": si hay una lista nueva esperando y el siguiente frame dibujado tocaba dentro de uno, se dibuja ya; así los frames dibujados se enganchan a los del 3D. Sólo cuando el 3D hace una lista cada 2 frames o menos (si no, anularía el salto de frames).
 - "VBlank sin esperar al 3D" se guarda y se aplica a partir del frame 600 (después de los logos), por si el cuelgue de la v080 en el arranque vuelve.
 
+## v084 (relfast): cuello de botella tras la v083, y liberación sin espera
+
+- Log de la v083: el 3D ya no se dibuja en la presentación (0-2 por informe, antes 150). La espera a la geometría en el VBlank sigue en ~0,4 ms por informe. Arranque con la opción activada: sin cuelgue.
+- Cuello de botella ahora, escena pesada (f9617, 45,7 fps, ~21,9 ms por frame) en el hilo del juego (núcleo 0):
+  - código del juego 66 % (~14,5 ms): el render del juego (SendQueuedDataToGeometryFifo 6,7 %, MaterialBindProc 5,8 %, BoneMatrix 4,4 %, SendRawDataToGeometryFifo 2,7 %, RenderCommand_6/11, GetMatrixFromIndex...). Dentro, la alimentación de la geometría (copia sombra + cola) son 670 ms por informe = ~1,8 ms por frame.
+  - VBlank: 2D finish 9 % (en la ciudad 14-22 %, ~2-3,5 ms).
+  - ARM7 7-10 % (~1,7 ms). Frontend other ~5 %. VBlank 3D 1-3 %. Presentación ~2-3 %.
+  - Los otros núcleos no limitan: geometría ~50 % de trabajo real (el resto, retenida en SWAP_BUFFERS ayudando), 2D/PS en el núcleo 1, sonido/3D/2D-B en el 3.
+- 38 esperas de 20 ms ("slow to leave"): el hilo del juego esperaba a que el núcleo de geometría saliera del bucle de retención (ocupado con un lote de polygon setup o de 2D B): tirones.
+- Arreglo (opción "Geometry released without waiting"): la liberación pone at_flush 0 y después go, y vuelve; el núcleo sigue cuando acaba su lote. El núcleo sólo vuelve a retenerse (go 0, at_flush 1) después de ver ese go. at_flush ya no lo borra el núcleo al salir (sólo en su vigilante de 100 ms).
+- Siguientes: alimentación de la geometría más barata (efecto neto de las listas de la caché sobre las matrices), ARM7 en otro hilo, 2D finish (polygon setup fuera del núcleo 1 o líneas 2D A en el núcleo de geometría mientras está retenido; "2D lines on geometry core" sigue desactivado por la imagen rota de la v067).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
