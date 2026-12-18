@@ -1329,6 +1329,12 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - El río en la ladera: con el renderizador por software no sale, así que es cosa de la ruta GPU. Hipótesis: el hilo 3D dibuja el fotograma N (y lee sus texturas de la VRAM) mientras el juego ya corre el N+1. El campo carga texturas por streaming: el juego cambia VRAMCNT de un banco de textura o paleta de textura (MST 3) y escribe las nuevas, y el fotograma N lee las del N+1. Ahora, antes de que cambie VRAMCNT de un banco que es o pasa a ser de textura (A–G, MST 3), se dibuja el 3D pendiente (`render_flush(0)`). Opción "3D textures of their own frame". Falta que el usuario lo confirme.
 - Log v071: fotogramas construidos en su sitio, y esperas y tiempo por cambios de banco de textura.
 
+## v072: profundidad exacta con w-buffer y matrices con NEON
+
+- El usuario: "3D textures of their own frame" no arregla el río; solo lo quita el renderizador por software. Más concretamente, es el río que se cuela por encima de la ladera, así que parece un problema de profundidad, no de textura.
+- Hipótesis: con w-buffer, la profundidad era w, y la GPU interpola la profundidad linealmente en pantalla, cosa que w no es (1/w sí). En un polígono grande, la profundidad se hunde y se ve lo que hay detrás. Ahora, en fotogramas con w-buffer, zn = 1 - wmin/w: lineal en pantalla como 1/w y en el mismo orden que w (wmin es el mínimo del fotograma). Opción "Exact w-buffer depth". El log cuenta los fotogramas con w-buffer: si el campo no usa w-buffer, la causa es otra.
+- MaterialBindProc y BoneMatrixDataSubmissionProc_Type2 son envoltorios finos de SubmitCommandToGeometryFifo, que ya es nativo. Su tiempo estaba en los productos de matrices de la copia del hilo del juego (y del núcleo de geometría). Hacer nativas las dos funciones no daría casi nada. Ahora mult4x4/4x3/3x3/translate van con NEON (vmull/vmlal/vshrn, mismas sumas de 64 bits y mismo truncado), en los dos hilos. Opción "NEON matrices".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
