@@ -1400,6 +1400,23 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - El bajón a ~35 fps del log v075 (f6019): "waiting for geometry" 1.37 s en VBlank: el núcleo de
   geometría al 63 % con 549k polígonos recortados; coincidió con cambios de disposición de pantallas.
 
+## v077: sin cuadros perdidos; orden en el hilo 3D; primeras piezas nativas del 3D
+
+- v076: río resuelto (confirmado por el usuario: "Opaque pixels write depth").
+- Microcortes del v076: "dropped (list reused)" 10-45 cuadros por informe (el hilo 3D llegaba tarde
+  y la lista ya se había reutilizado). Ahora en el FLUSH que la reutiliza el hilo del juego construye
+  él mismo cualquier cuadro pendiente (CAS 1->2 sobre `deferred`), o espera al hilo 3D si lo está
+  construyendo. Log: "frames built by the game thread at the swap".
+- **Polygons sorted on the 3D thread** (`g_vita_defer_sort`): el qsort de la lista ancha en VBlank
+  (~100-160 ms por informe) se hace sobre la copia de punteros del trabajo.
+- **Native 3D helpers** (`g_vita_native3d`), wrap.txt (USA): 020c54fc clip_read (matriz de recorte en una
+  lectura: `gx_clip16`), 020c6914 mtx_copy12 (4x3), 020ca458 fill32 (MI_CpuFill32). PC con
+  DQIX_MTXCMP=1 (`n3_chk`): registros iguales; diferencias de memoria sólo por IRQ/hilos durante el
+  original (contadores fuera del destino).
+- Sobre "dibujo nativo": el código recompilado ya es C; MaterialBindProc/BoneMatrix son lógica con
+  llamadas indirectas cuyo coste real es la sombra de matrices y la cola de geometría. Pendiente:
+  ARM7 fuera del hilo del juego (6-9 %), esperas al 2D en VBlank (7-14 %).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
