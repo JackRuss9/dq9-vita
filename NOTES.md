@@ -1417,6 +1417,22 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   llamadas indirectas cuyo coste real es la sombra de matrices y la cola de geometría. Pendiente:
   ARM7 fuera del hilo del juego (6-9 %), esperas al 2D en VBlank (7-14 %).
 
+## v078: reparto de núcleos
+
+- Log v077 (peor informe, ~37-39 fps): el juego esperó en VBlank 410 ms a la geometría y 636 ms al
+  montaje de polígonos; el núcleo 2 (geometría) ~100 %; el núcleo 3: sonido "busy" 3.2 s + hilo 3D
+  1.4 s + 2D motor B 0.95 s (más de lo que cabe): 15-25 cuadros 3D "not drawn (replaced)" y ~30
+  presentaciones saltadas por informe (los tirones).
+- Causa en el núcleo 3: el hilo de sonido recibe trabajo cada línea (~60 us) y nunca llegaba a sus
+  2 ms de inactividad para dormir: giraba siempre. **Sound worker sleeps when idle**: duerme 400 us
+  en cuanto la cola está vacía. (PC: mezcla ~0.2-0.4 us por muestra a 32768 Hz.)
+- **3D thread helps polygon setup**: el hilo 3D, mientras espera un cuadro, monta polígonos anchos
+  (sceKernelWaitSema con 300 us de tiempo límite + vita_ps_help).
+- ps_drain: si el cerrojo del montaje lleva >50 us cogido (hilo de montaje parado por el 2D en su
+  núcleo), se sube la prioridad del hilo de montaje hasta vaciar la lista.
+- Pendiente: ARM7 en otro núcleo (4-10 % del hilo del juego; sincronización delicada), iluminación
+  en NEON (20 % del núcleo de geometría en el mapa).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
