@@ -1456,6 +1456,13 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   sin sh_resync en ese caso (la sombra va por delante); sin espera en la línea 215. Cola llena con la
   geometría retenida: intercambio forzado (gpu3d_vblank) para no bloquearse.
 
+## v081 (vbwatchdog): la v080 se quedaba en el logo de Nintendo
+
+- Síntoma: con "VBlank sin esperar al 3D" (v080) el juego no pasaba del logo; el log se corta hacia el frame 168, después de 30 retenciones en SWAP_BUFFERS.
+- Sospecha: el hilo del juego espera algo de la geometría (p. ej. GXSTAT ocupado) mientras el worker está retenido en SWAP_BUFFERS esperando el VBlank, que nunca llega: bloqueo mutuo.
+- Arreglo de seguridad: `gx_flush_block` tiene ahora un vigilante. Si la retención pasa de 100 ms, escribe en el log el frame, la línea, dónde estaba el hilo del juego (`g_vita_where.g_vita_sub`) y la cola pendiente, cuenta `g_vita_vb_timeouts` y sigue como antes de la v080.
+- La opción vuelve a estar desactivada por defecto (migración de ajustes a la versión 81). Activarla en Ajustes avanzados para probar; la línea "v080 ..." del informe muestra "held too long".
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
