@@ -1433,6 +1433,16 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Pendiente: ARM7 en otro núcleo (4-10 % del hilo del juego; sincronización delicada), iluminación
   en NEON (20 % del núcleo de geometría en el mapa).
 
+## v079: sin espera al hilo 3D en VRAMCNT
+
+- Log v078: en ciudad/mapa "InternalMapVRAMBanksToLCDC" 11 % del hilo del juego (call site
+  ResetAssignedVRAMBanksByUsage+0x28). Es la opción de v071 "3D textures of their own frame": en
+  cada cambio de bancos de texturas el juego esperaba a que el hilo 3D terminase el cuadro pendiente
+  (incluido su swap con VSync): hasta 32 esperas y ~1 s por informe. No arreglaba el río (era la
+  profundidad de los píxeles opacos, v076). Ahora apagada por defecto (migración: versión < 79 -> off).
+- Pendiente: ARM7 en otro hilo (fibras y estado compartido: refactor grande), "VBlank: 2D finish"
+  7-8 %, 30-48 cuadros 3D "replaced" por informe (el hilo 3D hace también el swap).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
