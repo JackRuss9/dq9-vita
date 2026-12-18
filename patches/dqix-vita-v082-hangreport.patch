@@ -1,0 +1,123 @@
+diff --git a/runtime/gpu3d.c b/runtime/gpu3d.c
+index 095c036..471e119 100644
+--- a/runtime/gpu3d.c
++++ b/runtime/gpu3d.c
+@@ -1440,7 +1440,8 @@ static int gx_worker_state = -1;
+  * thread's VBlank swaps the lists; a VBlank that finds it still busy leaves the 3D as it is.
+  * Option "VBlank without waiting for 3D". */
+ int g_vita_vb_nowait = 0;
+-unsigned g_vita_vb_skips, g_vita_vb_forced, g_vita_vb_flushwaits, g_vita_vb_timeouts;
++unsigned g_vita_vb_skips, g_vita_vb_forced, g_vita_vb_flushwaits, g_vita_vb_timeouts, g_vita_vb_rel_timeouts;
++extern volatile int g_vita_gx_phase;
+ void vita_log(const char* fmt, ...);
+ static atomic_int gx_at_flush, gx_flush_go;
+ static SceUID gx_worker_tid = -1;
+@@ -1467,7 +1468,14 @@ static void gx_flush_block(void) {                  /* geometry core, at SWAP_BU
+ static void gx_flush_release(void) {                /* game thread, the lists swapped */
+     if (!atomic_load_explicit(&gx_at_flush, memory_order_acquire)) return;
+     atomic_store_explicit(&gx_flush_go, 1, memory_order_seq_cst);
+-    while (atomic_load_explicit(&gx_at_flush, memory_order_acquire)) {}
++    uint64_t t0 = sceKernelGetSystemTimeWide(); unsigned spins = 0;
++    while (atomic_load_explicit(&gx_at_flush, memory_order_acquire)) {
++        if ((++spins & 255) == 0 && sceKernelGetSystemTimeWide() - t0 > 20000) {   /* v082: (it sees go later) */
++            if (++g_vita_vb_rel_timeouts <= 8) vita_log("v082 geometry slow to leave SWAP_BUFFERS (20 ms): frame %llu, geometry phase %d\n",
++                (unsigned long long)g_frame, (int)g_vita_gx_phase);
++            break;
++        }
++    }
+ }
+ /* the queue full while the geometry core waits for VBlank: the swap now (as a DS's FIFO would
+  * stall the CPU until the VBlank) */
+@@ -1555,6 +1563,14 @@ static int gx_worker(SceSize size, void* arg) {
+ }
+ 
+ int vita_gx_worker_ok(void) { return gx_worker_state == 1; }
++/* v082 HANG REPORT (vita/prof.c, when no frame has ended for 1.5 s): the geometry side */
++int vita_gx_state(char* b, int n) {
++    extern volatile int g_vita_gx_phase;
++    return snprintf(b, n, "geometry worker %d phase %d, queue written %u published %u read %u, held at SWAP_BUFFERS %d (go %d), flush request %u, VBlank without waiting %d, polygon setup written %u read %u",
++        gx_worker_state, g_vita_gx_phase, gxq_wl, atomic_load(&gxq_w), atomic_load(&gxq_r),
++        atomic_load(&gx_at_flush), atomic_load(&gx_flush_go), flush_request, g_vita_vb_nowait,
++        atomic_load(&ps_wc.v), atomic_load(&ps_rc.v));
++}
+ void vita_gx_sync_r(int why) {
+     gxq_publish();
+     unsigned w = gxq_wl;
+diff --git a/vita/build.mk b/vita/build.mk
+index a06e070..fa7a926 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v081$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v082$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+diff --git a/vita/frontend.c b/vita/frontend.c
+index 07a47bd..a8a0751 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -251,7 +251,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.81, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.82, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -970,7 +970,12 @@ static void draw_menu(int cheats, int advanced, unsigned selected, unsigned rows
+     text_draw(menu_pixels, MENU_W, MENU_H, 24, MENU_H - 36, 22, MC_INFO, "L/R: page up/down   Start: close");
+ }
+ 
+-static void settings_menu(unsigned pad, unsigned chord) {
++unsigned g_vita_hang_reports;
++static volatile int g_vita_in_menu;                 /* v082: the hang report stays quiet meanwhile */
++int vita_game_paused(void) { return g_vita_in_menu; }
++static void settings_menu_(unsigned pad, unsigned chord);
++static void settings_menu(unsigned pad, unsigned chord) { g_vita_in_menu = 1; settings_menu_(pad, chord); g_vita_in_menu = 0; }
++static void settings_menu_(unsigned pad, unsigned chord) {
+     int cheats = chord == CHEATS_CHORD;
+     { void backup_flush(void); backup_flush(); }      /* v054: the save, written now (quitting from the menu) */
+     static int order[M_COUNT + 1];
+@@ -1347,9 +1352,9 @@ void frontend_frame(void) {
+         vita_log("v078 sound worker sleeps when idle %d: %u sleeps; polygon setup thread raised at VBlank %u times; 3D thread helps polygon setup %d: %u batches (since the last report)\n",
+                  g_vita_snd_sleep, g_vita_snd_sleeps, g_vita_ps_boosts, g_vita_r3d_ps_help, g_vita_r3d_ps_n);
+         g_vita_snd_sleeps = g_vita_ps_boosts = g_vita_r3d_ps_n = 0;
+-        extern unsigned g_vita_vb_skips, g_vita_vb_forced, g_vita_vb_flushwaits, g_vita_vb_timeouts;
+-        vita_log("v080 VBlank without waiting for 3D %d: %u VBlanks with the geometry still busy (3D kept), geometry held at SWAP_BUFFERS %u times, %u swaps forced by a full queue, %u held too long (since the last report)\n",
+-                 g_vita_vb_nowait, g_vita_vb_skips, g_vita_vb_flushwaits, g_vita_vb_forced, g_vita_vb_timeouts);
++        extern unsigned g_vita_vb_skips, g_vita_vb_forced, g_vita_vb_flushwaits, g_vita_vb_timeouts, g_vita_vb_rel_timeouts, g_vita_hang_reports;
++        vita_log("v080 VBlank without waiting for 3D %d: %u VBlanks with the geometry still busy (3D kept), geometry held at SWAP_BUFFERS %u times, %u swaps forced by a full queue (since the last report); in all: %u held too long, %u slow to leave, v082 hang reports %u\n",
++                 g_vita_vb_nowait, g_vita_vb_skips, g_vita_vb_flushwaits, g_vita_vb_forced, g_vita_vb_timeouts, g_vita_vb_rel_timeouts, g_vita_hang_reports);
+         g_vita_vb_skips = g_vita_vb_forced = g_vita_vb_flushwaits = 0;
+         g_vita_farfix_n = g_vita_lc_hits = g_vita_lc_words = g_vita_lc_miss = g_vita_lc_changed = g_vita_lc_busy = 0;
+         g_vita_guard_n = g_vita_guard_dropped = g_vita_rect_n = g_vita_feed_sh_us = g_vita_feed_q_us = 0;
+diff --git a/vita/prof.c b/vita/prof.c
+index 7613325..6bffeeb 100644
+--- a/vita/prof.c
++++ b/vita/prof.c
+@@ -44,6 +44,20 @@ static int sample_thread(SceSize size, void* arg) {
+     (void)size; (void)arg;
+     for (;;) {
+         sceKernelDelayThread(500);
++        {   /* v082 HANG REPORT: no frame ended for 1.5 s (not while the menu or the system has the game stopped) */
++            extern uint64_t g_frame; extern int vita_gx_state(char*, int); extern unsigned g_vita_hang_reports; extern int vita_game_paused(void);
++            static uint64_t last_frame; static uint64_t since; static int reported;
++            uint64_t now = sceKernelGetSystemTimeWide();
++            if (g_frame != last_frame) { last_frame = g_frame; since = now; reported = 0; }
++            else if (since && now - since > 1500000u + 3000000u * (unsigned)reported && reported < 4 && !vita_game_paused()) {
++                char gx[400]; vita_gx_state(gx, sizeof gx);
++                extern uint32_t g_vcount;
++                vita_log("v082 HANG? no frame for %u ms at frame %llu, line %u: game thread at %d.%d, last ARM9 function %08x (lr %08x); %s\n",
++                    (unsigned)((now - since) / 1000), (unsigned long long)g_frame, g_vcount, g_vita_where, g_vita_sub,
++                    g_vita_cur_fn, g_vita_cur_lr, gx);
++                ++reported; ++g_vita_hang_reports;
++            }
++        }
+         if (!g_vita_game_prof) continue;
+         int where = g_vita_where;
+         uint32_t a = g_vita_cur_fn, lr = g_vita_cur_lr;

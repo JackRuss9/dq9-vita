@@ -1463,6 +1463,13 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Arreglo de seguridad: `gx_flush_block` tiene ahora un vigilante. Si la retención pasa de 100 ms, escribe en el log el frame, la línea, dónde estaba el hilo del juego (`g_vita_where.g_vita_sub`) y la cola pendiente, cuenta `g_vita_vb_timeouts` y sigue como antes de la v080.
 - La opción vuelve a estar desactivada por defecto (migración de ajustes a la versión 81). Activarla en Ajustes avanzados para probar; la línea "v080 ..." del informe muestra "held too long".
 
+## v082 (hangreport): informe de cuelgues
+
+- El log de la v081 arranca bien, pero con "VBlank sin esperar al 3D" apagado (0 retenciones), así que aún no sabemos dónde se bloqueaba la v080.
+- Rendimiento del log (opción apagada, igual que la v079): 44-49 fps en mapa y ciudad. Por frame (~22 ms): código del juego ~14 ms, espera a la geometría en el VBlank 2-3,5 ms, "VBlank: 2D finish" ~2 ms, ARM7 ~1,6 ms, frontend ~1 ms. Para 60 fps hay que bajar a 16,7 ms: quitar la espera del 3D (v080) es la pieza mayor.
+- Nuevo: el hilo de muestreo (vita/prof.c) avisa si no termina ningún frame en 1,5 s (no con el menú abierto): dónde está el hilo del juego, la última función ARM9 y el estado de la geometría (`vita_gx_state`: cola escrita/publicada/leída, retención en SWAP_BUFFERS, petición de flush, polygon setup). Hasta 4 avisos por parón.
+- `gx_flush_release` ya no espera sin límite a que la geometría salga de SWAP_BUFFERS (20 ms, aviso "v082 ... slow to leave").
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
