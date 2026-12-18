@@ -1366,6 +1366,23 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   (0x680) ~24k veces por cada 600k palabras de clip: la sombra de vec sigue siendo necesaria.
 - Arreglado el formato del fprintf de ajustes de v073 (salto de línea en medio).
 
+## v075: niebla de la DS en el renderer GPU; caché de listas con comprobación muestreada
+
+- Log v074: el río sigue. "Far plane per polygon" sí corregía un fallo real (miles de polígonos
+  por informe con el bit distinto), pero no era el río.
+- Causa encontrada: **el renderer GPU de la Vita no tenía niebla**. En el mapa la DS usa niebla
+  (DISP3DCNT 0x31b9: bit 7, color, shift 1; FOG_COLOR 0x001f7ff9, FOG_OFFSET 0x5500, medido en PC
+  con la partida del usuario). El renderer software (el único que "arreglaba" el río) la aplica.
+  **DS fog** (`g_vita_fog`): en el shader de polígonos, densidad por la tabla de la DS (textura
+  34x1 lineal) con la profundidad del fragmento, para polígonos con bit 15; modo sólo alfa (bit 6);
+  niebla del plano trasero (bit 15 del color de borrado) en el color de borrado. El bit de niebla
+  entra en la clave de lote.
+- Caché de listas v074: 44000 listas/informe desde la caché pero el tiempo del envío igual
+  (GXFIFO DMA blocks ~600 ms): el coste es la latencia de memoria (listas frías en la RAM de la
+  DS), y el memcmp completo leía la lista y la copia. **Sampled** (por defecto): compara 4 trozos
+  de 32 bytes; parámetros de las matrices guardados aparte, contiguos. Cualquier desajuste de las
+  matrices sombra en VBlank invalida la caché.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
