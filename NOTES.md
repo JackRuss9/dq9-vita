@@ -1348,6 +1348,24 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   arranque y contabilidad como el juego; el caso desalineado sigue por func_020d085c.
   Host: mismas imágenes salvo animaciones desplazadas por tiempo, save igual salvo tiempo de juego.
 
+## v074: plano lejano por polígono y caché de listas
+
+- Log v073: "DS order for translucent" reordenó 0 polígonos (no era eso). Foto del río: es el
+  río *detrás* de la colina, lejos, dibujado encima. Causa probable: desde v063 los polígonos de la
+  lista ancha se montan en otro núcleo a partir de registros, pero el recorte del plano lejano leía
+  los atributos ACTUALES del núcleo de geometría (`cur_poly_attr`), no los del polígono: polígonos
+  lejanos que la DS descarta (bit 12 "render far" a 0) se dibujaban. **Far plane per polygon**
+  (`g_vita_farfix`): el recorte usa los atributos del propio registro. Log: polígonos cuyo bit difería.
+- **Display list cache** (`g_vita_gx_lcache`): el 10.8 % de "SendQueuedDataToGeometryFifo" era en
+  realidad el envío de listas (gx_async nativo, cargado a la última función entrada): escaneo de
+  matrices sombra + copia a la cola, 5 M palabras por informe. Ahora una lista ya vista (mismo
+  puntero, longitud y palabras, memcmp) repite sólo sus comandos de matriz sobre la sombra y la
+  cola recibe una referencia a la copia de la caché (entrada 0xFFFE0000|n, puntero). Una copia sólo
+  se sustituye cuando el núcleo de geometría ya pasó su último uso. Listas que cambian se dejan.
+- Medido en PC (mapa): 13 % de los comandos son de matriz; el juego lee la matriz de vectores
+  (0x680) ~24k veces por cada 600k palabras de clip: la sombra de vec sigue siendo necesaria.
+- Arreglado el formato del fprintf de ajustes de v073 (salto de línea en medio).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
