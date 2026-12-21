@@ -101,16 +101,17 @@ git apply ../dq9-vita/patches/dqix-vita-v089-shownpace.patch
 git apply ../dq9-vita/patches/dqix-vita-v090-presentdiag.patch
 git apply ../dq9-vita/patches/dqix-vita-v091-res3d.patch
 git apply ../dq9-vita/patches/dqix-vita-v092-gpufill.patch
+git apply ../dq9-vita/patches/dqix-vita-v093-shaderfix.patch
 bash vita/build.sh /path/to/your/dq9.nds
 ```
 
-The game code is built at `-O2`; `make -f vita/build.mk GENOPT=-O1` builds the earlier `-O1` variant (`build/dq9-vita-m5-v092-o1.vpk`).
+The game code is built at `-O2`; `make -f vita/build.mk GENOPT=-O1` builds the earlier `-O1` variant (`build/dq9-vita-m5-v093-o1.vpk`).
 
 Optional LiveArea (bubble icon, background, start gate; not kept in git): put `icon0.png`, `bg.png`,
 `startup.png` and `template.xml` in a folder and rebuild the package with
 `make -f vita/build.mk LIVEAREA=/path/to/folder`.
 
-Install `build/dq9-vita-m5-v092.vpk` with VitaShell. Copy the same ROM to
+Install `build/dq9-vita-m5-v093.vpk` with VitaShell. Copy the same ROM to
 `ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
 An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
 
@@ -130,3 +131,6 @@ The GPU path uses the console’s `libshacccg.suprx`. Hold L during startup to f
 The [Vita patch](patches/dqix-vita-v008.patch) is provided under the upstream
 [GPLv3 license](LICENSES/GPL-3.0.txt). This repository carries the source patch
 and build instructions. The build generates the ROM-derived files locally.
+
+
+Desde la v093, vitaGL (commit 7635e3c) lleva `patches/vitagl-no-cache-on-failed-compile.patch`: compílalo con `HAVE_SHARK_LOG=1 HAVE_SHADER_CACHE=1 NO_DEBUG=1` y pasa su prefijo en `VITA_GL_PREFIX`.

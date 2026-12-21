@@ -1570,6 +1570,14 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - "Video memory guard": las texturas 3D se limitan a 5 MB y se liberan las más antiguas si quedan menos de 1,5 MB de VRAM libre.
 - Log: línea "v092 ..." con lotes opacos con y sin `discard`, lotes sin mezcla, cambios de programa, texturas de 16 y 32 bits, VRAM libre mínima y desalojos.
 
+## v093 (shaderfix): el cierre de la v092 y el toque trasero izquierdo
+
+- Volcado de la v092: el hilo 3D cayó dentro de vitaGL (`serialize_shader`, custom_shaders.c:691) copiando un programa nulo. Una variante de shader no compiló, y vitaGL intentaba guardarla en la caché de shaders igualmente. El log solo llegó a mostrar 2 variantes compiladas y 0 fallidas antes del cierre.
+- vitaGL parcheado (`patches/vitagl-no-cache-on-failed-compile.patch`): si un shader no compila, no se guarda en la caché. Una variante que falla usa el shader general y se registra en el log con su código y el error del compilador (buffer de 900 caracteres).
+- Las 24 variantes se compilan al arrancar (línea "v093 3D shader variants built at start"): los fallos aparecen en el primer log y no hay pausas de compilación durante la partida.
+- Toque trasero: el log mostró un toque izquierdo ignorado por "held 851 ms" (límite: 600 ms). Ahora se acepta hasta 1,5 s si el dedo apenas se mueve (entre 0,6 y 1,5 s, menos de 1/20 del panel).
+- Compilación: hace falta el vitaGL parcheado (prefijo propio en /home/claude/dq9-deps/prefix).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

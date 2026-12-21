@@ -1,0 +1,13 @@
+diff --git a/source/custom_shaders.c b/source/custom_shaders.c
+index 34a39ff..8b99407 100644
+--- a/source/custom_shaders.c
++++ b/source/custom_shaders.c
+@@ -772,6 +772,8 @@ static inline __attribute__((always_inline)) void compile_shader(shader *s, GLbo
+ #endif
+ 	shark_clear_output();
+ #ifdef HAVE_SHADER_CACHE
++	if (!s->prog) /* dq9-vita: a shader that did not compile is not cached (it crashed here) */
++		return;
+ 	cache_fname[fname_len - 21] = 0;
+ 	sceIoMkdir(cache_fname, 0777);
+ 	cache_fname[fname_len - 21] = '/';
