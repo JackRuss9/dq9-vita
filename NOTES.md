@@ -1578,6 +1578,12 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Toque trasero: el log mostró un toque izquierdo ignorado por "held 851 ms" (límite: 600 ms). Ahora se acepta hasta 1,5 s si el dedo apenas se mueve (entre 0,6 y 1,5 s, menos de 1/20 del panel).
 - Compilación: hace falta el vitaGL parcheado (prefijo propio en /home/claude/dq9-deps/prefix).
 
+## v094 (fogcast): las variantes con niebla y el segundo cierre
+
+- Log de la v093: las variantes con niebla y media precisión no compilaban ("ambiguous call to 'lerp'": half3 con float3/float). Ahora los argumentos se convierten al tipo de la variante.
+- Volcado de la v093: el hilo del juego cayó en `unserialize_shader` al leer de la caché un .gxp vacío. Ese archivo lo dejó el cierre de la v092 (vitaGL abre el archivo, lo vacía y luego cayó al copiar el programa nulo); al leerlo, vitaGL calculaba un tamaño negativo y la reserva de memoria fallaba.
+- vitaGL parcheado (mismo .patch): un archivo de caché de menos de 64 bytes se borra y el shader se compila de nuevo.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

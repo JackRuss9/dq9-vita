@@ -1,5 +1,5 @@
 diff --git a/source/custom_shaders.c b/source/custom_shaders.c
-index 34a39ff..8b99407 100644
+index 34a39ff..475768a 100644
 --- a/source/custom_shaders.c
 +++ b/source/custom_shaders.c
 @@ -772,6 +772,8 @@ static inline __attribute__((always_inline)) void compile_shader(shader *s, GLbo
@@ -11,3 +11,18 @@ index 34a39ff..8b99407 100644
  	cache_fname[fname_len - 21] = 0;
  	sceIoMkdir(cache_fname, 0777);
  	cache_fname[fname_len - 21] = '/';
+@@ -2006,6 +2008,14 @@ void glCompileShader(GLuint handle) {
+ 	uint8_t subdir_hash = hash >> 56;
+ 	int fname_len = sprintf(fname, "%s/%s/%02X/%016llX.gxp", vgl_shader_cache_path, s->type == GL_VERTEX_SHADER ? "v" : "f", subdir_hash, hash);
+ 	SceUID f = sceIoOpen(fname, SCE_O_RDONLY, 0777);
++	if (f >= 0) { /* dq9-vita: an empty or cut cache file (left by a crash) is removed and the shader compiled again */
++		int fsz = (int)sceIoLseek(f, 0, SCE_SEEK_END);
++		if (fsz < 64) {
++			sceIoClose(f);
++			sceIoRemove(fname);
++			f = -1;
++		}
++	}
+ 	if (f >= 0) {
+ 		vgl_free(s->source);
+ 		s->source = NULL;
