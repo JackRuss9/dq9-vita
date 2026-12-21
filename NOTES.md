@@ -1651,6 +1651,12 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - **3D opaco ordenado por shader** (opción "Opaque 3D sorted by shader", activada): los polígonos opacos (alfa 31, no translúcidos, prueba de profundidad "menor", sin sombras) se dibujan agrupados por programa, textura y estado; el orden no importa porque se tapan por profundidad. Los de "depth equal" y los translúcidos mantienen el orden del DS, detrás. Objetivo: bajar de ~150 cambios de programa por imagen en el pueblo. Línea de log "v100 opaque 3D sorted".
 - **ADPCM rápido** (opción "Fast ADPCM sound", activada): el log v099 mostraba que el ADPCM era el 96 % del hilo de sonido. Los canales ADPCM en RAM principal leen los bytes directamente (mismo orden: 0..fin y luego bucle..fin) y el bucle por bloques guarda el estado en registros. En el host: SNDHASH idéntico y CRC idéntico a la base; ~1,8× más rápido el mezclado.
 
+## v0.101 (p1lines)
+
+- Log v100: el orden por shader bajó los cambios de programa de ~25.000 a ~450 por informe. Las bajadas que quedan coinciden con el texto de los diálogos: en esos informes el paso 1 de la composición se repite unas 50 veces (0 en los buenos), y se saltan 20-29 presentaciones.
+- **Composición por líneas cambiadas** (opción "Composition by changed lines", activada): el 2D marca qué líneas cambian (`g_vita_line_dirty`, también los registros de línea), y el paso 1 sólo redibuja esas franjas en las texturas que ya guarda. Si cambian más de 128 líneas, o el cambio no viene de las marcas de línea, se redibuja entero. Línea de log "v101 composition by changed lines".
+- El ADPCM rápido sigue siendo ~93 % del hilo de sonido (~1 s por informe): pendiente mirar más.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
