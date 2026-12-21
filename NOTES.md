@@ -1646,6 +1646,11 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Compilación: vita-elf-create falla ("segment 1 overlaps") si el código acaba a menos de ~3,5 KB del límite de 64 KB del segmento de datos. build.mk lo detecta y vuelve a enlazar con 16 KB de relleno.
 - Raya blanca: "3D vertices on DS pixels" no la quita en ninguno de los tres modos, así que no son rendijas entre vértices. Siguiente sospecha: muestreo de textura en el borde del polígono a alta resolución.
 
+## v0.100 (sortadpcm)
+
+- **3D opaco ordenado por shader** (opción "Opaque 3D sorted by shader", activada): los polígonos opacos (alfa 31, no translúcidos, prueba de profundidad "menor", sin sombras) se dibujan agrupados por programa, textura y estado; el orden no importa porque se tapan por profundidad. Los de "depth equal" y los translúcidos mantienen el orden del DS, detrás. Objetivo: bajar de ~150 cambios de programa por imagen en el pueblo. Línea de log "v100 opaque 3D sorted".
+- **ADPCM rápido** (opción "Fast ADPCM sound", activada): el log v099 mostraba que el ADPCM era el 96 % del hilo de sonido. Los canales ADPCM en RAM principal leen los bytes directamente (mismo orden: 0..fin y luego bucle..fin) y el bucle por bloques guarda el estado en registros. En el host: SNDHASH idéntico y CRC idéntico a la base; ~1,8× más rápido el mezclado.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
