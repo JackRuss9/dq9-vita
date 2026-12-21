@@ -1657,6 +1657,18 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - **Composición por líneas cambiadas** (opción "Composition by changed lines", activada): el 2D marca qué líneas cambian (`g_vita_line_dirty`, también los registros de línea), y el paso 1 sólo redibuja esas franjas en las texturas que ya guarda. Si cambian más de 128 líneas, o el cambio no viene de las marcas de línea, se redibuja entero. Línea de log "v101 composition by changed lines".
 - El ADPCM rápido sigue siendo ~93 % del hilo de sonido (~1 s por informe): pendiente mirar más.
 
+## v0.102 (defaults) — DQ9 en pausa
+
+- Valores por defecto nuevos (solo para ajustes nuevos; los guardados se respetan): "16:9 composition size" = Full display, "Smooth movies" = All 2D screens.
+- Log v101: la composición por líneas funciona (en diálogos ~90-110 actualizaciones por franjas y 0 pasadas enteras por informe, 0 imágenes saltadas). Ninguna queja visual.
+
+### Pendiente DQ9 (para cuando volvamos)
+- **CPU del juego (core 0) al 100 % en el pueblo**: informes a 54-57 fps (27-28 mostrados) sin imágenes saltadas, "60 fps hold" 0 %. Funciones calientes: SendQueuedDataToGeometryFifo 020b69a8, MaterialBindProc 020b45f0, BoneMatrixDataSubmissionProc_Type2 020ba274, GetMatrixFromIndex 020b8d04, SendRawDataToGeometryFifo 020b6a28, RenderCommand_6/4/9, func_020435b8. Reescribirlas en nativo. Mover parte de "VBlank: 2D finish" (8-11 %) fuera del core 0.
+- **Sonido**: el hilo de sonido gasta ~1 s por informe (ADPCM 90-96 %) aunque el decodificador rápido es bit-exacto; perfilar en la Vita qué parte cuesta (¿muchos canales a la vez?, ¿el avance por muestra?).
+- **Cargas de zona**: bajadas puntuales (44 fps, 18 mostrados) en transiciones con lectura de ROM + LZ77 + polygon setup esperando (195 ms).
+- **Spam de log "write16 to unmapped 06208000.."**: ~1.800 líneas por frame en algunos frames (VRAM de BG del motor B sin banco mapeado). Revisar qué mapeo falta y no registrar cada escritura.
+- **Rayas blancas en pantallas de carga**: no salen con el renderizador 3D por software. No dependen de: Smooth 3D textures, Fill the 3D edge, 3D vertices on DS pixels, 16:9, resolución 3D (50 %). Sospecha siguiente: muestreo de textura en bordes de polígonos / costuras entre polígonos (T-junctions o coordenadas de polígonos adyacentes que no coinciden), o el fondo de la pantalla de carga siendo 3D con clear color blanco que asoma entre polígonos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
