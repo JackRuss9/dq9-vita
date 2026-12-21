@@ -1594,6 +1594,17 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - "Sound pacing below 1x": el estiramiento puede bajar hasta 0,94 para mantener la salida cerca de 6 bloques.
 - Log: línea "v095 sound" (retraso máximo del hilo de sonido en ms, esperas del juego con la cola llena, muestras perdidas, rango de estiramiento) y "v095 thread CPU" (ms reales de CPU de cada hilo y sus núcleos).
 
+## v096 (evictfix): el cuelgue en la pantalla de carga
+
+- Log de la v095: "v082 HANG?" en la pantalla de carga (frame 1260). El juego estaba en la presentación esperando al hilo 3D (fase 2), y el hilo 3D seguía en la fase 6 (dibujando) con un trabajo en curso.
+- Causa: el guardián de memoria de vídeo de la v092. Con poca VRAM libre, el presupuesto pasaba a ser `tex_bytes - bytes`. Con texturas de 16 bits, `tex_bytes` cuenta la mitad, así que ese presupuesto podía quedar por debajo de la propia textura nueva. El bucle de desalojo vaciaba todas las ranuras y seguía para siempre.
+- Arreglo: el presupuesto nunca baja del tamaño de la textura, y el bucle termina cuando no queda nada que desalojar.
+- Medidas de la v095 (pocas, por el cuelgue):
+  - El hilo de sonido usa solo ~0,27 s de CPU cada 5 s (1,2 s en la carga de la ciudad).
+  - El hilo de geometría (núcleo 2) gasta 2,3-4 s de CPU cada 5 s incluso en escenas 2D (espera activa). El núcleo 2 está más cargado que el 3.
+  - Sonido: retraso máximo de 16-54 ms, ninguna espera del juego, 0 muestras perdidas.
+- Pendiente: la línea blanca horizontal de la pantalla de carga (foto del usuario).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
