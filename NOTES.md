@@ -1560,6 +1560,16 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Nueva opción en Ajustes: "3D resolution" 100/85/75/67/50 %: el 3D se dibuja a esa parte de la resolución (mínimo la del DS) y se escala con filtro lineal. La línea "v029 3D ... target WxH" del log da el tamaño real.
 - Pendiente de comprobar: la composición 2D+3D se hace al tamaño del 3D (v047/v048); si el texto se ve menos nítido con menos del 100 %, separar la composición del tamaño del 3D.
 
+## v092 (gpufill): menos trabajo de GPU por píxel, para jugar al 100 %
+
+- Log de la v091: el juego dibuja ~30 imágenes/s a cualquier resolución; al 100 % se muestran 11-18/s porque el hilo de presentación espera 2,3-3 s de cada 5 a la GPU (~40 ms por imagen). Al 67 % la espera es casi cero: la GPU está limitada por píxeles. vitaGL llegó a tener solo 80-340 KB de VRAM libre.
+- "3D shader variants": un programa pequeño por tipo de lote (con/sin textura, modulate/decal/toon, con/sin niebla) y `discard` solo donde hace falta (téxeles transparentes, translúcidos, split). Sin `discard`, la GPU (PowerVR, por teselas) puede descartar los píxeles tapados de lo opaco. Se compilan al primer uso (caché de shaders en ux0).
+- "Opaque 3D without blending": los lotes opacos se dibujan sin mezcla (mismo resultado con alfa 1), requisito para el paso opaco de la GPU.
+- "3D half precision": color y alfa en `half`, que la GPU procesa al doble de velocidad; la profundidad de la niebla sigue en float.
+- "16-bit 3D textures": las texturas sin alfa parcial van en RGBA5551 (el DS usa 5 bits por canal, sin pérdida).
+- "Video memory guard": las texturas 3D se limitan a 5 MB y se liberan las más antiguas si quedan menos de 1,5 MB de VRAM libre.
+- Log: línea "v092 ..." con lotes opacos con y sin `discard`, lotes sin mezcla, cambios de programa, texturas de 16 y 32 bits, VRAM libre mínima y desalojos.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
