@@ -1584,6 +1584,16 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - Volcado de la v093: el hilo del juego cayó en `unserialize_shader` al leer de la caché un .gxp vacío. Ese archivo lo dejó el cierre de la v092 (vitaGL abre el archivo, lo vacía y luego cayó al copiar el programa nulo); al leerlo, vitaGL calculaba un tamaño negativo y la reserva de memoria fallaba.
 - vitaGL parcheado (mismo .patch): un archivo de caché de menos de 64 bytes se borra y el shader se compila de nuevo.
 
+## v095 (soundpace): el sonido
+
+- Log de la v094: 30 imágenes/s reales al 100 % casi siempre (146-150 por informe). Las caídas (42-49 FPS en 5 informes) coinciden con "sound" al 15-33 % del hilo del juego: el juego esperaba en la cola de sonido llena.
+- Diagnóstico: el hilo de sonido (núcleo 3, prioridad +20) va por debajo del hilo 3D (+8), que ahora dibuja 1,2-2,5 s de cada 5. A veces se quedaba atrás varios segundos ("busy 0 ms": no se puso al día en todo el informe). Consecuencias: el juego se paraba con la cola llena, la salida se vaciaba (hasta 72 underruns: petardeo) y luego salía todo de golpe (saltos: "acelera").
+- Además, la salida estaba casi siempre llena (12-16 de 16 bloques). Con el factor de estiramiento limitado a ≥1, a 60,x FPS se genera algo más de lo que se reproduce, y el conversor tiraba lo que no cabía: más chasquidos.
+- "Sound worker on cores 2-3": el hilo de sonido puede ejecutarse en el núcleo 2 o en el 3, donde haya hueco.
+- "Audio output keeps every sample": el conversor solo lee lo que cabe; lo demás espera en el búfer de sonido.
+- "Sound pacing below 1x": el estiramiento puede bajar hasta 0,94 para mantener la salida cerca de 6 bloques.
+- Log: línea "v095 sound" (retraso máximo del hilo de sonido en ms, esperas del juego con la cola llena, muestras perdidas, rango de estiramiento) y "v095 thread CPU" (ms reales de CPU de cada hilo y sus núcleos).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
