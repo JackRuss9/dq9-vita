@@ -1632,6 +1632,20 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   - el guardián solo desaloja texturas sin usar desde hace más de 60 fotogramas, como mucho 4 por textura nueva;
   - vitaGL parcheado: esa espera pasa de 1 s a 4 ms (`patches/vitagl-no-cache-on-failed-compile.patch` incluye ya los tres cambios).
 
+## v099 (soundhigh): el sonido por delante de los hilos 2D y de geometría
+
+- Log de la v098: ya no hay congelones (0 imágenes perdidas por la VRAM; 130-150 mostradas por informe). En la ciudad, el hilo de sonido usa 1,6-2,3 s de CPU cada 5 s y aun así se retrasa hasta 1,3 s (14-16 underruns en algunos informes).
+- Carga por núcleo en la ciudad (CPU real cada ~5,2 s):
+  - 0: juego ~5 s (lleno).
+  - 1: 2D ~3,7 s + polígonos ~0,4 s.
+  - 2: geometría ~5 s (lleno, en parte espera activa).
+  - 3: 3D ~2,2 s + audio 0,14 s, más el sistema.
+  El sonido iba con prioridad +20, por debajo de todo, y solo recibía lo que sobraba.
+- "Sound above 2D/geometry threads" (por defecto activada): el hilo de sonido pasa a prioridad base−1, solo en los núcleos 1-2. Se adelanta a los hilos 2D y de geometría, pero no al 3D del núcleo 3 (eso fue lo que frenó las imágenes en la v090).
+- Perfil (con "Game profile" activado): línea "v099 sound thread", que reparte el tiempo del hilo de sonido entre cola, PCM8, PCM16, ADPCM, PSG/ruido y salida.
+- Compilación: vita-elf-create falla ("segment 1 overlaps") si el código acaba a menos de ~3,5 KB del límite de 64 KB del segmento de datos. build.mk lo detecta y vuelve a enlazar con 16 KB de relleno.
+- Raya blanca: "3D vertices on DS pixels" no la quita en ninguno de los tres modos, así que no son rendijas entre vértices. Siguiente sospecha: muestreo de textura en el borde del polígono a alta resolución.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
