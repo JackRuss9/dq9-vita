@@ -1620,6 +1620,18 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - El hilo de sonido puede ir a los núcleos 1, 2 o 3 (antes 2-3).
 - Prueba para la raya blanca de las pantallas de carga (no sale con el 3D por software): "3D vertices on DS pixels" (Off / Quarter / Whole) redondea los vértices a la rejilla de píxeles del DS. Por defecto, Off.
 
+## v098 (vramfix): la imagen congelada de la v097
+
+- Log de la v097, a partir del frame ~1500 en la ciudad:
+  - vitaGL se queda sin memoria: VRAM 16 KB libres, RAM 0 KB.
+  - El guardián desaloja 900-2000 texturas por informe y se vuelven a decodificar 2000-4000.
+  - El hilo 3D tarda hasta 6,9 s por informe, "prepare" hasta 0,64 s, y se muestran 0-50 imágenes.
+  - El sonido sufre de rebote: el hilo de sonido va hasta 2,9 s por detrás.
+- Causa: en la v096 la VRAM libre ya rondaba 1,5-1,6 MB, justo el umbral del guardián. Al pasar por debajo, el guardián tiraba texturas del mismo fotograma que se estaba dibujando. vitaGL libera esa memoria solo unos fotogramas después, así que la basura llenó sus reservas. Además, cuando a vitaGL le falta memoria, espera 1 s entero antes de reintentar (hasta varias veces).
+- Arreglo:
+  - el guardián solo desaloja texturas sin usar desde hace más de 60 fotogramas, como mucho 4 por textura nueva;
+  - vitaGL parcheado: esa espera pasa de 1 s a 4 ms (`patches/vitagl-no-cache-on-failed-compile.patch` incluye ya los tres cambios).
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
