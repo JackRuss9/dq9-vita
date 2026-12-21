@@ -1605,6 +1605,21 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
   - Sonido: retraso máximo de 16-54 ms, ninguna espera del juego, 0 muestras perdidas.
 - Pendiente: la línea blanca horizontal de la pantalla de carga (foto del usuario).
 
+## v097 (soundblock): mezcla de sonido más barata
+
+- Log de la v096 (ciudad, hablando con un NPC):
+  - El hilo de sonido necesita 1,8-2,7 s de CPU cada 5 s (35-55 % de un núcleo).
+  - Va hasta 2,8 s por detrás. La cola se llena y el juego espera en ella hasta 0,96 s por informe (caída a ~17 FPS).
+  - La salida se vacía (hasta 55 underruns por informe) y luego desborda el búfer de sonido (hasta 19.049 muestras perdidas): petardeo y "acelera/frena".
+  - Núcleos saturados en la ciudad: 0 (juego) ~100 %; 1 (2D + polígonos) ~85 %; 2 (geometría) ~100 %; 3 (3D ~2 s, sonido, audio) casi lleno.
+- "Sound mixed in blocks":
+  - el hilo de sonido junta los avances seguidos de la cola en uno solo;
+  - mezcla muchos samples de golpe, canal por canal, sacando del bucle lo que no cambia (volumen, pan, recarga del temporizador);
+  - la memoria principal se lee directamente, sin la llamada al bus.
+  - Exacto: en el host, el hash de las 2 millones de muestras es idéntico con y sin bloques, y los CRC de imagen no cambian. En el host es ~1,85× más rápido.
+- El hilo de sonido puede ir a los núcleos 1, 2 o 3 (antes 2-3).
+- Prueba para la raya blanca de las pantallas de carga (no sale con el 3D por software): "3D vertices on DS pixels" (Off / Quarter / Whole) redondea los vértices a la rejilla de píxeles del DS. Por defecto, Off.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la
