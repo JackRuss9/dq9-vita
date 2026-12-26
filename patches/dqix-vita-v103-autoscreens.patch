@@ -1,0 +1,214 @@
+diff --git a/runtime/dispatch.c b/runtime/dispatch.c
+index 48fcb92..aceed21 100644
+--- a/runtime/dispatch.c
++++ b/runtime/dispatch.c
+@@ -125,6 +125,22 @@ uint64_t overlays_loaded_mask(void) {
+     return m;
+ }
+ 
++/* v103: is any of the overlays in the mask loaded? (only looks, as above) */
++int overlays_any_loaded(uint64_t mask) {
++    for (int i = 0; i < g_ovl_count && i < 64; i++) {
++        if (!(mask >> i & 1)) continue;
++        const Ovl* o = &g_ovl[i];
++        uint32_t start = o->code_start ? o->code_start - o->base : 0;
++        uint32_t end = o->code_end > o->base ? o->code_end - o->base : o->size;
++        uint32_t code = end - start;
++        const uint8_t* ram = &g_main_ram[o->base & (MAIN_RAM_SIZE - 1)];
++        if (memcmp(ram + start, o->img + start, code < 256 ? code : 256)) continue;
++        if (code > 1024) { uint32_t mid = (start + code / 2) & ~3u; if (memcmp(ram + mid, o->img + mid, 64)) continue; }
++        return 1;
++    }
++    return 0;
++}
++
+ /* ---------------------------------------------------------------- emulated time
+  * Generated code adds each instruction run's estimated ARM9 cycles to g_cyc
+  * (g_cyc7 for the ARM7). At function entries and loop iterations, once
+diff --git a/runtime/gpu2d.c b/runtime/gpu2d.c
+index ec1e545..5923926 100644
+--- a/runtime/gpu2d.c
++++ b/runtime/gpu2d.c
+@@ -675,6 +675,7 @@ static inline void put_line(uint32_t* out, const uint32_t* line, int eng, unsign
+ uint32_t g_vita_line_regs[2][VITA_DS_HEIGHT][VITA_LINE_REGS];
+ int g_vita_layer_frame;
+ int g_vita_engine_a_on_top, g_vita_lcd_on;
++int g_vita_battle;          /* v103: a battle is on (its 3D on the top screen) */
+ #endif
+ /* HD text (text_hd.h) */
+ uint32_t g_tx_notext[2][256 * 192];
+@@ -1863,6 +1864,12 @@ void gpu_frame_done(void) {
+     }
+ #ifdef __vita__
+     g_vita_engine_a_on_top = a_top;
++    /* v103 BATTLES: the game moves the 3D to the top screen in the black before a battle and
++     * back to the touch screen in the black after it. Other screens have it on top as well
++     * (attributes, monster list, character creation, the first logos), but only battles load
++     * overlays 24-26 (26 one frame after the move, 8 before the picture fades in). */
++    if (!a_top) g_vita_battle = 0;
++    else if (!g_vita_battle) { extern int overlays_any_loaded(uint64_t); g_vita_battle = overlays_any_loaded(7ull << 24); }
+     g_vita_lcd_on = (pow & 1) != 0;
+ #endif
+     if (!(pow & 1)) {                                               /* LCDs off */
+diff --git a/vita/build.mk b/vita/build.mk
+index acab4af..4711f88 100644
+--- a/vita/build.mk
++++ b/vita/build.mk
+@@ -4,7 +4,7 @@ CC := $(VITASDK)/bin/arm-vita-eabi-gcc
+ GEN := build/recomp
+ GEN7 := build/recomp7
+ OBJ := build/vita-obj
+-TARGET := build/dq9-vita-m5-v102$(if $(filter -O1,$(GENOPT)),-o1)
++TARGET := build/dq9-vita-m5-v103$(if $(filter -O1,$(GENOPT)),-o1)
+ RUNTIME := $(filter-out runtime/air.c runtime/chat.c runtime/controls.c runtime/discord.c \
+   runtime/exe_main.c runtime/frontend_%.c runtime/gl_render.c runtime/menu_%.c \
+   runtime/music.c runtime/music_export.c runtime/portmap.c runtime/relay.c runtime/relay_tls.c \
+@@ -29,7 +29,7 @@ LIVEAREA_FILES := $(if $(LIVEAREA),-a $(LIVEAREA)/icon0.png=sce_sys/icon0.png $(
+ OVERLAYS := $(wildcard build/extract/arm9_overlays/*.bin) build/extract/arm9_overlays/overlays.yaml
+ 
+ $(TARGET).vpk: $(TARGET).self $(OVERLAYS) fonts/small.ttf fonts/LICENSE-nunito.txt
+-	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.27 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
++	$(VITASDK)/bin/vita-mksfoex -s TITLE_ID=DQIX00001 -s APP_VER=00.28 -d ATTRIBUTE2=12 "Dragon Quest IX" $(TARGET).sfo
+ 	$(VITASDK)/bin/vita-pack-vpk -s $(TARGET).sfo -b $< -a fonts/small.ttf=fonts/small.ttf -a fonts/LICENSE-nunito.txt=fonts/LICENSE-nunito.txt $(LIVEAREA_FILES) $(foreach file,$(OVERLAYS),-a $(file)=code/arm9_overlays/$(notdir $(file))) $@
+ 
+ $(TARGET).self: $(TARGET).elf
+diff --git a/vita/frontend.c b/vita/frontend.c
+index c0e5027..ed526b1 100644
+--- a/vita/frontend.c
++++ b/vita/frontend.c
+@@ -43,7 +43,7 @@ static const struct {
+     {"Large top 16:9", {{117, 0, 725, 544}, {0, 0, 195, 146}}, 1, 1},
+     {"Large touch screen 16:9", {{0, 0, 195, 146}, {117, 0, 725, 544}}, 0, 0},
+ };
+-static int small_corner;                 /* v056: 0 top right, 1 bottom right, 2 bottom left, 3 top left */
++static int small_corner = 2;             /* v056 (v103: bottom left by default): 0 top right, 1 bottom right, 2 bottom left, 3 top left */
+ static const char* const corner_names[4] = { "Top right", "Bottom right", "Bottom left", "Top left" };
+ /* the layout's two screens, with the small one placed in its corner */
+ static const Rect* screens_now(void);
+@@ -51,7 +51,8 @@ enum { LAYOUT_COUNT = sizeof layouts / sizeof layouts[0] };
+ static uint32_t* pixels;
+ static unsigned back_buffer;
+ static unsigned clear_buffers = 3;
+-static unsigned layout, resolution, experience, gold;
++static unsigned layout = 7, resolution, experience, gold;   /* v103: Large touch screen 16:9 by default */
++static int auto_screens = 1;             /* v103: see auto_screens_update */
+ static const Rect* screens_now(void) {
+     static Rect r[2];
+     r[0] = layouts[layout].screens[0]; r[1] = layouts[layout].screens[1];
+@@ -260,7 +261,7 @@ int main(void) {
+     sceIoMkdir(DQ9_DATA, 0777);
+     log_fd = sceIoOpen(DQ9_DATA "dq9.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+     if (log_fd >= 0) log_start();
+-    vita_log("DQIX Vita M5 v0.102, European build, ARM9 + ARM7\n");
++    vita_log("DQIX Vita M5 v0.103, European build, ARM9 + ARM7\n");
+     vita_log("CPU clock result %d\n", scePowerSetArmClockFrequency(444));
+     if (migrate_save() < 0) {
+         vita_log("Save migration failed. Existing save files were preserved.\n");
+@@ -295,14 +296,15 @@ int main(void) {
+ 
+ static const char* item_value(int id);
+ static void capture_defaults(void);
++static void save_settings(void);
+ static void load_settings(void) {
+     capture_defaults();
+     FILE* file = fopen(SETTINGS_PATH, "r");
+-    if (!file) return;
++    if (!file) { save_settings(); return; }      /* v103: the first start writes it, everything at its default */
+     unsigned stored_layout = 0, stored_resolution = 0, xp = 0, money = 0;
+-    int stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 0, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1, nativehot = 1, gxblock = 1, r3dcore3 = 1, saveasync = 1, gxhle = 1, nmemcpy = 1, twod = 1, vramcow = 1, gxfast = 1, mtxnat = 1, ftimers = 1, cardinst = 1, smallpos = 0, halfsmall = 1, gxcmd = 1, gxfeed = 1, dcache = 1, movief = 2, romcache = 1, mathrst = 1, skip43 = 1, gxpack = 1, guard = 0, rectn = 1, psetup = 1, shfast = 1, steal = 1, gxwhole = 1, gxneon = 1, inplace = 1, texwait = 0, wdepth = 1, mtxneon = 1, tsort = 1, cardnat = 1, farfix = 1, lcache = 2, fog = 1, osplit = 1, defer = 1, nat3d = 1, dsort = 1, sndsleep = 1, r3dps = 1, vbnowait = 1, r3dearly = 1, follow3d = 1, relfast = 1, gamehelp = 1, pwait = 1, sndprio = 0, pct3d = 100, shvar = 1, noblend = 1, half3d = 1, tex16 = 1, vramg = 1, sndcores = 1, nodrop = 1, pace = 1, sndblock = 1, snap3d = 0, sndhigh = 1, sort3d = 1, fastadpcm = 1, p1lines = 1;
++    int autoscr = 1, stored_fps = 0, smooth = 0, gpu = 1, fast = 1, marks = 3, worker = 1, skip = 0, version = 0, fastmem = 1, fastmix = 1, ring = 1, fdma = 1, gxa = 1, spin = 1, snd = 1, cores = 1, nowait = 1, edge = 1, wide = 1, shown = 1, realtime = 1, fastbg = 1, pull = 1, boxhle = 1, gxsend = 1, nmath = 1, shadow = 1, flat43 = 1, corner = 1, rasync = 1, sasync = 1, lazy3d = 1, gxbatch = 1, rear = 1, ackq = 1, pskip = 1, smartcap = 1, r3dlow = 1, defer2d = 1, smoothskip = 1, csmall = 0, twopass = 1, rtdouble = 1, statecache = 1, fasthash = 1, logasync = 1, videorc = 1, nativehot = 1, gxblock = 1, r3dcore3 = 1, saveasync = 1, gxhle = 1, nmemcpy = 1, twod = 1, vramcow = 1, gxfast = 1, mtxnat = 1, ftimers = 1, cardinst = 1, smallpos = 0, halfsmall = 1, gxcmd = 1, gxfeed = 1, dcache = 1, movief = 2, romcache = 1, mathrst = 1, skip43 = 1, gxpack = 1, guard = 0, rectn = 1, psetup = 1, shfast = 1, steal = 1, gxwhole = 1, gxneon = 1, inplace = 1, texwait = 0, wdepth = 1, mtxneon = 1, tsort = 1, cardnat = 1, farfix = 1, lcache = 2, fog = 1, osplit = 1, defer = 1, nat3d = 1, dsort = 1, sndsleep = 1, r3dps = 1, vbnowait = 1, r3dearly = 1, follow3d = 1, relfast = 1, gamehelp = 1, pwait = 1, sndprio = 0, pct3d = 100, shvar = 1, noblend = 1, half3d = 1, tex16 = 1, vramg = 1, sndcores = 1, nodrop = 1, pace = 1, sndblock = 1, snap3d = 0, sndhigh = 1, sort3d = 1, fastadpcm = 1, p1lines = 1;
+     /* v030: the format read only 14 of the fields (the later options always came back at their default) */
+-    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc, &nativehot, &gxblock, &r3dcore3, &saveasync, &gxhle, &nmemcpy, &twod, &vramcow, &gxfast, &mtxnat, &ftimers, &cardinst, &smallpos, &halfsmall, &gxcmd, &gxfeed, &dcache, &movief, &romcache, &mathrst, &skip43, &gxpack, &guard, &rectn, &psetup, &shfast, &steal, &gxwhole, &gxneon, &inplace, &texwait, &wdepth, &mtxneon, &tsort, &cardnat, &farfix, &lcache, &fog, &osplit, &defer, &nat3d, &dsort, &sndsleep, &r3dps, &vbnowait, &r3dearly, &follow3d, &relfast, &gamehelp, &pwait, &sndprio, &pct3d, &shvar, &noblend, &half3d, &tex16, &vramg, &sndcores, &nodrop, &pace, &sndblock, &snap3d, &sndhigh, &sort3d, &fastadpcm, &p1lines);
++    int fields = fscanf(file, "%u %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &stored_layout, &stored_fps, &stored_resolution, &xp, &money, &smooth, &gpu, &fast, &marks, &worker, &skip, &version, &fastmem, &fastmix, &ring, &fdma, &gxa, &spin, &snd, &cores, &nowait, &edge, &wide, &shown, &realtime, &fastbg, &pull, &boxhle, &gxsend, &nmath, &shadow, &flat43, &corner, &rasync, &sasync, &lazy3d, &gxbatch, &rear, &ackq, &pskip, &smartcap, &r3dlow, &defer2d, &smoothskip, &csmall, &twopass, &rtdouble, &statecache, &fasthash, &logasync, &videorc, &nativehot, &gxblock, &r3dcore3, &saveasync, &gxhle, &nmemcpy, &twod, &vramcow, &gxfast, &mtxnat, &ftimers, &cardinst, &smallpos, &halfsmall, &gxcmd, &gxfeed, &dcache, &movief, &romcache, &mathrst, &skip43, &gxpack, &guard, &rectn, &psetup, &shfast, &steal, &gxwhole, &gxneon, &inplace, &texwait, &wdepth, &mtxneon, &tsort, &cardnat, &farfix, &lcache, &fog, &osplit, &defer, &nat3d, &dsort, &sndsleep, &r3dps, &vbnowait, &r3dearly, &follow3d, &relfast, &gamehelp, &pwait, &sndprio, &pct3d, &shvar, &noblend, &half3d, &tex16, &vramg, &sndcores, &nodrop, &pace, &sndblock, &snap3d, &sndhigh, &sort3d, &fastadpcm, &p1lines, &autoscr);
+     if (fields < 12 || version < 26) marks = 3;   /* v026: older settings get the NEON line hash */   /* v017: settings from before v017 get the line hash */
+     g_vita_fast_mem = fastmem != 0;
+     g_vita_fast_mix = fastmix != 0;
+@@ -356,6 +358,7 @@ static void load_settings(void) {
+     g_vita_fast_timers = ftimers != 0;
+     g_vita_card_instant = cardinst != 0;
+     small_corner = smallpos & 3;
++    auto_screens = autoscr != 0;
+     g_vita_2d_halfsmall = halfsmall != 0;
+     g_vita_gx_cmd_native = gxcmd != 0;
+     g_vita_gx_feed = gxfeed != 0;
+@@ -417,10 +420,29 @@ static void load_settings(void) {
+ static void save_settings(void) {
+     FILE* file = fopen(SETTINGS_PATH, "w");
+     if (!file) return;
+-    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 102 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, small_corner, g_vita_2d_halfsmall, g_vita_gx_cmd_native, g_vita_gx_feed, g_vita_dcache, g_vita_movie_filter, g_vita_rom_cache, g_vita_math_restore, g_vita_skip43, g_vita_gx_pack, g_vita_guard, g_vita_rect_native, g_vita_ps, g_vita_shadow_fast, g_vita_2d_steal, g_vita_gx_whole, g_vita_gx_neon, g_vita_r3d_inplace, g_vita_tex_vram_wait, g_vita_wdepth, g_vita_mtx_neon, g_vita_tsort, g_vita_card_native, g_vita_farfix, g_vita_gx_lcache, g_vita_fog, g_vita_opaque_split, g_vita_defer_build, g_vita_native3d, g_vita_defer_sort, g_vita_snd_sleep, g_vita_r3d_ps_help, g_vita_vb_nowait_want, g_vita_r3d_early, g_vita_skip_follow3d, g_vita_vb_relfast, g_vita_2d_gamehelp, g_vita_present_wait, g_vita_snd_prio, g_vita_3d_pct, g_vita_3d_variants, g_vita_3d_noblend, g_vita_3d_half, g_vita_tex16, g_vita_vram_guard, g_vita_snd_cores, g_vita_audio_nodrop, g_vita_snd_pace, g_vita_snd_block, g_vita_3d_snap, g_vita_snd_high, g_vita_3d_sort, g_vita_snd_fast_adpcm, g_vita_p1_lines);
++    fprintf(file, "%u %d %u %u %u %d %d %d %d %d %u 103 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", layout, show_fps, resolution, experience, gold, g_vita_smooth_textures, gpu_3d, fast_switch, g_vita_line_marks, g_vita_2d_worker, skip_mode, g_vita_fast_mem, g_vita_fast_mix, g_vita_tex_ring, g_vita_fast_dma, g_vita_gx_async, g_vita_worker_spin, g_vita_sound_async, g_vita_core_layout, g_vita_snd_busy_nowait, g_vita_3d_edge, wide169, only_shown, snd_realtime, g_vita_fast_bg, g_vita_audio_pull, g_vita_box_hle, g_vita_gx_send, g_vita_native_math, g_vita_gx_shadow, g_vita_flat_43, g_vita_corner_ui, g_vita_render_async, g_vita_swap_async, g_vita_render_lazy, g_vita_gx_batch, g_vita_rear_layout, g_vita_gx_ackq, g_vita_present_skip, g_vita_smart_cap, g_vita_r3d_low, g_vita_2d_defer, g_vita_smooth_skip, g_vita_compose_small, g_vita_compose_2pass, g_vita_rt_double, g_vita_3d_statecache, g_vita_fast_texhash, g_vita_log_async, g_vita_video_recomp, g_vita_native_hot, g_vita_gx_block, g_vita_r3d_core3, g_vita_save_async, g_vita_gx_hle, g_vita_native_memcpy, g_vita_2d_two, g_vita_vram_cow, g_vita_gx_fast, g_vita_mtx_native, g_vita_fast_timers, g_vita_card_instant, small_corner, g_vita_2d_halfsmall, g_vita_gx_cmd_native, g_vita_gx_feed, g_vita_dcache, g_vita_movie_filter, g_vita_rom_cache, g_vita_math_restore, g_vita_skip43, g_vita_gx_pack, g_vita_guard, g_vita_rect_native, g_vita_ps, g_vita_shadow_fast, g_vita_2d_steal, g_vita_gx_whole, g_vita_gx_neon, g_vita_r3d_inplace, g_vita_tex_vram_wait, g_vita_wdepth, g_vita_mtx_neon, g_vita_tsort, g_vita_card_native, g_vita_farfix, g_vita_gx_lcache, g_vita_fog, g_vita_opaque_split, g_vita_defer_build, g_vita_native3d, g_vita_defer_sort, g_vita_snd_sleep, g_vita_r3d_ps_help, g_vita_vb_nowait_want, g_vita_r3d_early, g_vita_skip_follow3d, g_vita_vb_relfast, g_vita_2d_gamehelp, g_vita_present_wait, g_vita_snd_prio, g_vita_3d_pct, g_vita_3d_variants, g_vita_3d_noblend, g_vita_3d_half, g_vita_tex16, g_vita_vram_guard, g_vita_snd_cores, g_vita_audio_nodrop, g_vita_snd_pace, g_vita_snd_block, g_vita_3d_snap, g_vita_snd_high, g_vita_3d_sort, g_vita_snd_fast_adpcm, g_vita_p1_lines, auto_screens);
+     fclose(file);
+ }
+ 
++/* v103 AUTO-CHANGE SCREENS: battles are played on the top screen and everything else on the
++ * touch screen, so the large screen follows: when a battle starts or ends (the picture is black
++ * then) the "Large ..." layouts change to the one with the other screen large. In between, a tap
++ * on the rear panel or the menu can still choose another one. */
++static unsigned auto_changes;
++static void auto_screens_update(void) {
++    extern int g_vita_battle;
++    static int last = -1;
++    if (!auto_screens) { last = -1; return; }
++    if (g_vita_battle == last) return;
++    last = g_vita_battle;
++    unsigned want = layout == 2 || layout == 3 ? (last ? 2 : 3) : layout == 6 || layout == 7 ? (last ? 6 : 7) : layout;
++    if (want == layout) return;
++    layout = want;
++    clear_buffers = 3;
++    ++auto_changes;
++    vita_log("v103 auto-change screens: %s, layout %s (frame %llu, change %u)\n", last ? "battle" : "no battle", layouts[layout].name, (unsigned long long)g_frame, auto_changes);
++}
++
+ static void configure_gpu(void) {
+     const Rect* sc = screens_now();
+     int a_screen = g_vita_engine_a_on_top ? 0 : 1;
+@@ -616,7 +638,7 @@ static const char* multiplier(unsigned mode, char* buffer, size_t size) {
+ /* v034 MENU: in English, a list that scrolls. The first four stay first; every other
+  * option (and any added later) is listed in alphabetical order. */
+ enum {
+-    M_LAYOUT, M_WIDE, M_FPS, M_SMOOTH, M_RES, M_3DPCT,       /* fixed at the top */
++    M_LAYOUT, M_AUTOSCR, M_WIDE, M_FPS, M_SMOOTH, M_RES, M_3DPCT,       /* fixed at the top */
+     M_EDGE, M_FASTSWITCH, M_MARKS, M_2DCORE, M_SKIP, M_FASTMEM, M_FASTMIX, M_TEXRING,
+     M_FASTDMA, M_GXASYNC, M_AWAKE, M_SOUNDCORE, M_NOWAIT, M_CORES, M_PROF, M_SHOWN, M_REALTIME,
+     M_FASTBG, M_PULL, M_BOXHLE, M_GXSEND, M_NMATH, M_SHADOW, M_FLAT43, M_CORNER, M_RASYNC, M_SWAP, M_LAZY3D, M_GXBATCH, M_ACKQ, M_PSKIP, M_SMARTCAP, M_R3DLOW, M_DEFER2D, M_SMOOTHSKIP, M_CSMALL, M_TWOPASS, M_RTDOUBLE, M_STATECACHE, M_FASTHASH, M_LOGASYNC, M_GPUTIMING, M_VIDEORC, M_NATIVEHOT, M_GXBLOCK, M_R3DCORE3, M_SMALLPOS, M_HALFSMALL, M_SAVEASYNC, M_GXHLE, M_NMEMCPY, M_2DTWO, M_VRAMCOW, M_GXCMD, M_GXFEED, M_DCACHE, M_MOVIEF, M_ROMCACHE, M_MATHRST, M_SKIP43, M_GXPACK, M_GUARD, M_RECTN, M_PSETUP, M_SHFAST, M_STEAL, M_GXWHOLE, M_GXNEON, M_INPLACE, M_TEXWAIT, M_WDEPTH, M_MTXNEON, M_TSORT, M_CARDNAT, M_FARFIX, M_LCACHE, M_FOG, M_OSPLIT, M_DEFER, M_NAT3D, M_DSORT, M_SNDSLEEP, M_R3DPS, M_VBNOWAIT, M_R3DEARLY, M_FOLLOW3D, M_RELFAST, M_2DHELP, M_PWAIT, M_SNDPRIO, M_SNDHIGH, M_SORT3D, M_FASTADPCM, M_P1LINES, M_SNDBLOCK, M_SNAP3D, M_SNDCORES, M_NODROP, M_PACE, M_SHVAR, M_NOBLEND, M_HALF3D, M_TEX16, M_VRAMG, M_GXFAST, M_MTXNAT, M_FTIMERS, M_CARDINST, M_REAR, M_RENDERER, M_COUNT
+@@ -624,6 +646,7 @@ enum {
+ static const char* item_name(int id) {
+     switch (id) {
+     case M_LAYOUT: return "Screen layout";
++    case M_AUTOSCR: return "Auto-change screens";
+     case M_WIDE: return "16:9 widescreen (single screen)";
+     case M_FPS: return "Show FPS";
+     case M_SMOOTH: return "Smooth 3D textures";
+@@ -746,6 +769,7 @@ static const char* on_off(int v) { return v ? "On" : "Off"; }
+ static const char* item_value(int id) {
+     switch (id) {
+     case M_LAYOUT: return layouts[layout].name;
++    case M_AUTOSCR: return on_off(auto_screens);
+     case M_WIDE: return on_off(wide169);
+     case M_FPS: return on_off(show_fps);
+     case M_SMOOTH: return on_off(g_vita_smooth_textures);
+@@ -867,6 +891,7 @@ static const char* item_value(int id) {
+ static void item_change(int id, int left) {
+     switch (id) {
+     case M_LAYOUT: layout = cycle(layout, LAYOUT_COUNT, left); break;
++    case M_AUTOSCR: auto_screens = !auto_screens; break;
+     case M_WIDE: wide169 = !wide169; break;
+     case M_FPS: show_fps = !show_fps; break;
+     case M_SMOOTH: g_vita_smooth_textures = !g_vita_smooth_textures; break;
+@@ -993,7 +1018,7 @@ static int item_cmp(const void* a, const void* b) { return strcmp(item_name(*(co
+  * Advanced settings), Left changes back, Circle goes back (and closes), Start closes.
+  * A value changed from the default shows in green, a default one in grey. */
+ enum { M_ADVANCED = M_COUNT };
+-static const int main_items[] = { M_LAYOUT, M_WIDE, M_RES, M_3DPCT, M_FPS, M_SMALLPOS, M_PROF };   /* v061: the rest in Advanced settings */
++static const int main_items[] = { M_LAYOUT, M_AUTOSCR, M_SMALLPOS, M_WIDE, M_RES, M_3DPCT, M_FPS };   /* v061: the rest in Advanced settings */
+ #define MAIN_ITEMS (int)(sizeof main_items / sizeof main_items[0])
+ static char item_default[M_COUNT][32];
+ static void capture_defaults(void) {
+@@ -1252,6 +1277,7 @@ void frontend_frame(void) {
+     vita_audio_push();
+     g_vita_sub = 7;
+     fps_update(0);
++    auto_screens_update();
+     if (gpu_ready) configure_gpu();
+     vita_fastmem_update();   /* v031: the inline memory paths follow the menu (and anything missed) */
+     {   /* v030 ONLY THE SHOWN SCREEN */

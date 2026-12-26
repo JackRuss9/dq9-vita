@@ -1,0 +1,5 @@
+/deps/
+/dqix-enhanced/
+/out/
+*.nds
+*.sav

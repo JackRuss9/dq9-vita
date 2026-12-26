@@ -1669,6 +1669,15 @@ Análisis de los dos logs de v065 (102 y 85 informes por debajo de 56 fps), por 
 - **Spam de log "write16 to unmapped 06208000.."**: ~1.800 líneas por frame en algunos frames (VRAM de BG del motor B sin banco mapeado). Revisar qué mapeo falta y no registrar cada escritura.
 - **Rayas blancas en pantallas de carga**: no salen con el renderizador 3D por software. No dependen de: Smooth 3D textures, Fill the 3D edge, 3D vertices on DS pixels, 16:9, resolución 3D (50 %). Sospecha siguiente: muestreo de textura en bordes de polígonos / costuras entre polígonos (T-junctions o coordenadas de polígonos adyacentes que no coinciden), o el fondo de la pantalla de carga siendo 3D con clear color blanco que asoma entre polígonos.
 
+## v0.103 (autoscreens)
+
+- **Auto-change screens** (activada): la pantalla grande sigue a los combates. Medido en el PC (compilación headless con `DQIX_INPUT` y un guardado):
+  - Al entrar en combate la imagen se pone negra (fotograma 5800), el motor A (3D) pasa a la pantalla superior (5887) y la imagen vuelve en 5896. Al salir: negro 7437, motor A abajo 7451, imagen 7527. El cambio cae siempre dentro del negro.
+  - El motor A arriba no basta: también lo está en Atributos, la lista de monstruos, la creación de personaje y los primeros logos. Solo los combates cargan los overlays 24, 25 y 26 (26 un fotograma después del cambio). `g_vita_battle` se activa con motor A arriba + uno de esos overlays, y se apaga cuando el motor A vuelve abajo.
+  - Línea de log: "v103 auto-change screens".
+- Valores por defecto: "Large touch screen 16:9" y esquina "Bottom left". El primer arranque escribe `dq9-options.cfg` con todo por defecto. "Game profile (log)" pasa a Advanced settings.
+- `build.sh`, `deps.sh` y `patches/series`: la compilación entera con una orden.
+
 ## Plan (siguientes pasos, por orden de lo medido)
 
 1. **Presentación:** la comparación y la subida de capas (`prepare`, 41 ms) se lleva casi toda la

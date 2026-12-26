@@ -1,145 +1,153 @@
-# DQ9 Vita
+# Dragon Quest IX: Sentinels of the Starry Skies for the PS Vita
 
-Native PS Vita port of [DQIX Enhanced](https://github.com/sackchief/dqix-enhanced).
-The current build targets the European DS release (game code `YDQP`).
-It generates both CPUs' code and extracts overlays from your own cartridge dump.
+A native PS Vita port of *Dragon Quest IX* (Nintendo DS), built on
+[DQIX Enhanced](https://github.com/sackchief/dqix-enhanced), a static
+recompilation of the game: the code of both of the DS's processors is
+translated from your ROM into C and compiled for the Vita's own processor.
+There is no emulator.
 
-## Build
+> **There is no VPK to download, and there will not be one**: the program
+> holds the game's code, translated from the ROM. You build it from **your own
+> dump**, and nothing from the game is in this repository.
 
-Install VitaSDK, GNU Make, Python 3 and PyYAML. Set `VITASDK` to the SDK installation. Set `VITA_GL_PREFIX` to the VitaGL dependency prefix containing `include/vitaGL.h` and libraries for VitaGL, vitaShaRK, SceShaccCgExt and math-neon. The prefix built by `port/vita/deps.sh` in [sm64ds-vita](https://github.com/JackRuss9/sm64ds-vita) is compatible.
+**Status: playable, still being made faster.** At the Vita's own resolution
+and in 16:9 it shows 25 to 30 pictures a second in most places, with drops in
+busy towns and while an area loads. It has not been played to the end yet:
+save often.
+
+- [What you need](#what-you-need)
+- [Building](#building)
+- [Installing](#installing)
+- [Controls](#controls)
+- [Settings](#settings-d-pad-right--square)
+- [Cheats](#cheats-d-pad-left--circle)
+- [Saving](#saving)
+- [How it works](#how-it-works)
+- [Known limits](#known-limits)
+- [Reporting a problem](#reporting-a-problem)
+- [Licence](#licence)
+
+## What you need
+
+| | |
+| --- | --- |
+| A PS Vita / PS TV with HENkaku/Ensō | with VitaShell |
+| `ur0:data/libshacccg.suprx` | The system's shader compiler: install it with [ShaRKBR33D](https://github.com/Rinnegatamante/ShaRKBR33D). |
+| [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker/releases) | Recommended: it opens the fourth core, used here for the sound. |
+| **Your own European ROM (game code YDQP)** | To build the program and to play. Other regions are not supported yet. |
+
+## Building
+
+On Linux, or Windows with WSL, with [VitaSDK](https://vitasdk.org) installed,
+`VITASDK` set, and `git`, `cmake`, `make`, `python3` and `python3-yaml`:
 
 ```sh
 git clone https://github.com/JackRuss9/dq9-vita.git
-git clone https://github.com/sackchief/dqix-enhanced.git
-cd dqix-enhanced
-git checkout 65fe2b5b2693741044d84fe27a731dcd510936de
-git apply ../dq9-vita/patches/dqix-vita-v008.patch
-git apply ../dq9-vita/patches/dqix-vita-v009-fix.patch
-git apply ../dq9-vita/patches/dqix-vita-v010-textures.patch
-git apply ../dq9-vita/patches/dqix-vita-v011-gpu.patch
-git apply ../dq9-vita/patches/dqix-vita-v012-uploads.patch
-git apply ../dq9-vita/patches/dqix-vita-v013-compositor.patch
-git apply ../dq9-vita/patches/dqix-vita-v014-neon.patch
-git apply ../dq9-vita/patches/dqix-vita-v015-fast-switch.patch
-git apply ../dq9-vita/patches/dqix-vita-v015b-fiber-pool.patch
-git apply ../dq9-vita/patches/dqix-vita-v015c-line-marks.patch
-git apply ../dq9-vita/patches/dqix-vita-v016-core2-frameskip-o2.patch
-git apply ../dq9-vita/patches/dqix-vita-v016b-settings.patch
-git apply ../dq9-vita/patches/dqix-vita-v017-fast-memory-profile.patch
-git apply ../dq9-vita/patches/dqix-vita-v018-profile-sound.patch
-git apply ../dq9-vita/patches/dqix-vita-v019-tex-ring-callsites.patch
-git apply ../dq9-vita/patches/dqix-vita-v020-fast-dma.patch
-git apply ../dq9-vita/patches/dqix-vita-v021-geometry-core1.patch
-git apply ../dq9-vita/patches/dqix-vita-v022-gxstat-no-wait.patch
-git apply ../dq9-vita/patches/dqix-vita-v023-workers-awake.patch
-git apply ../dq9-vita/patches/dqix-vita-v024-core-layout-sound.patch
-git apply ../dq9-vita/patches/dqix-vita-v025-2d-phases.patch
-git apply ../dq9-vita/patches/dqix-vita-v026-neon-hash-busy-nowait.patch
-git apply ../dq9-vita/patches/dqix-vita-v027-bottom-only-3d-edge.patch
-git apply ../dq9-vita/patches/dqix-vita-v028-widescreen.patch
-git apply ../dq9-vita/patches/dqix-vita-v029-wide-fixes.patch
-git apply ../dq9-vita/patches/dqix-vita-v030-shown-screen-sound-speed.patch
-git apply ../dq9-vita/patches/dqix-vita-v031-fast-memory-2d-audio.patch
-git apply ../dq9-vita/patches/dqix-vita-v032-box-test-gx-send.patch
-git apply ../dq9-vita/patches/dqix-vita-v033-native-math.patch
-git apply ../dq9-vita/patches/dqix-vita-v034-shadow-matrices-menu.patch
-git apply ../dq9-vita/patches/dqix-vita-v035-render-thread-flat-corner.patch
-git apply ../dq9-vita/patches/dqix-vita-v036-swap-core1-flat-backdrop.patch
-git apply ../dq9-vita/patches/dqix-vita-v037-lazy-3d-wide-sides.patch
-git apply ../dq9-vita/patches/dqix-vita-v038-skip-3d-build-gpu-timing.patch
-git apply ../dq9-vita/patches/dqix-vita-v039-menu-resolution.patch
-git apply ../dq9-vita/patches/dqix-vita-v040-gx-batches-rear-touch.patch
-git apply ../dq9-vita/patches/dqix-vita-v041-no-wait-scene-start.patch
-git apply ../dq9-vita/patches/dqix-vita-v042-no-wait-busy-gpu.patch
-git apply ../dq9-vita/patches/dqix-vita-v043-profile-steps.patch
-git apply ../dq9-vita/patches/dqix-vita-v044-smart-cap-2d-priority.patch
-git apply ../dq9-vita/patches/dqix-vita-v045-2d-next-frame.patch
-git apply ../dq9-vita/patches/dqix-vita-v046-smoother-skip.patch
-git apply ../dq9-vita/patches/dqix-vita-v047-compose-small.patch
-git apply ../dq9-vita/patches/dqix-vita-v048-two-pass.patch
-git apply ../dq9-vita/patches/dqix-vita-v049-rt-cache.patch
-git apply ../dq9-vita/patches/dqix-vita-v050-log-async.patch
-git apply ../dq9-vita/patches/dqix-vita-v051-video-decoder.patch
-git apply ../dq9-vita/patches/dqix-vita-v052-native-hot.patch
-git apply ../dq9-vita/patches/dqix-vita-v053-char-creation.patch
-git apply ../dq9-vita/patches/dqix-vita-v054-cpu-2d.patch
-git apply ../dq9-vita/patches/dqix-vita-v055-geometry-cow.patch
-git apply ../dq9-vita/patches/dqix-vita-v056-layouts-169.patch
-git apply ../dq9-vita/patches/dqix-vita-v057-2d-b-geometry.patch
-git apply ../dq9-vita/patches/dqix-vita-v058-gx-commands.patch
-git apply ../dq9-vita/patches/dqix-vita-v059-gx-feed-callcache.patch
-git apply ../dq9-vita/patches/dqix-vita-v060-romcache-menu.patch
-git apply ../dq9-vita/patches/dqix-vita-v061-no43-pack.patch
-git apply ../dq9-vita/patches/dqix-vita-v062-guard-rect.patch
-git apply ../dq9-vita/patches/dqix-vita-v063-polysetup.patch
-git apply ../dq9-vita/patches/dqix-vita-v064-shadowscan.patch
-git apply ../dq9-vita/patches/dqix-vita-v065-feed-chunks.patch
-git apply ../dq9-vita/patches/dqix-vita-v066-2dsteal-mathsave.patch
-git apply ../dq9-vita/patches/dqix-vita-v067-steal-off.patch
-git apply ../dq9-vita/patches/dqix-vita-v068-shared-polysetup.patch
-git apply ../dq9-vita/patches/dqix-vita-v069-ps-in-2d-idle.patch
-git apply ../dq9-vita/patches/dqix-vita-v070-gx-whole-neon.patch
-git apply ../dq9-vita/patches/dqix-vita-v071-inplace-texvram.patch
-git apply ../dq9-vita/patches/dqix-vita-v072-wdepth-neonmtx.patch
-git apply ../dq9-vita/patches/dqix-vita-v073-tsort-cardnative.patch
-git apply ../dq9-vita/patches/dqix-vita-v074-farplane-listcache.patch
-git apply ../dq9-vita/patches/dqix-vita-v075-dsfog-lcsample.patch
-git apply ../dq9-vita/patches/dqix-vita-v076-opaquesplit-deferbuild.patch
-git apply ../dq9-vita/patches/dqix-vita-v077-nostutter-native3d.patch
-git apply ../dq9-vita/patches/dqix-vita-v078-cores.patch
-git apply ../dq9-vita/patches/dqix-vita-v079-notexwait.patch
-git apply ../dq9-vita/patches/dqix-vita-v080-vbnowait.patch
-git apply ../dq9-vita/patches/dqix-vita-v081-vbwatchdog.patch
-git apply ../dq9-vita/patches/dqix-vita-v082-hangreport.patch
-git apply ../dq9-vita/patches/dqix-vita-v083-follow3d.patch
-git apply ../dq9-vita/patches/dqix-vita-v084-relfast.patch
-git apply ../dq9-vita/patches/dqix-vita-v085-localregs.patch
-git apply ../dq9-vita/patches/dqix-vita-v086-gamehelp2d.patch
-git apply ../dq9-vita/patches/dqix-vita-v087-2dwatchdog.patch
-git apply ../dq9-vita/patches/dqix-vita-v088-bclaims.patch
-git apply ../dq9-vita/patches/dqix-vita-v089-shownpace.patch
-git apply ../dq9-vita/patches/dqix-vita-v090-presentdiag.patch
-git apply ../dq9-vita/patches/dqix-vita-v091-res3d.patch
-git apply ../dq9-vita/patches/dqix-vita-v092-gpufill.patch
-git apply ../dq9-vita/patches/dqix-vita-v093-shaderfix.patch
-git apply ../dq9-vita/patches/dqix-vita-v094-fogcast.patch
-git apply ../dq9-vita/patches/dqix-vita-v095-soundpace.patch
-git apply ../dq9-vita/patches/dqix-vita-v096-evictfix.patch
-git apply ../dq9-vita/patches/dqix-vita-v097-soundblock.patch
-git apply ../dq9-vita/patches/dqix-vita-v098-vramfix.patch
-git apply ../dq9-vita/patches/dqix-vita-v099-soundhigh.patch
-git apply ../dq9-vita/patches/dqix-vita-v100-sortadpcm.patch
-git apply ../dq9-vita/patches/dqix-vita-v101-p1lines.patch
-git apply ../dq9-vita/patches/dqix-vita-v102-defaults.patch
-bash vita/build.sh /path/to/your/dq9.nds
+cd dq9-vita
+./build.sh /path/to/dq9.nds
 ```
 
-The game code is built at `-O2`; `make -f vita/build.mk GENOPT=-O1` builds the earlier `-O1` variant (`build/dq9-vita-m5-v102-o1.vpk`).
+The VPK is `out/dq9-vita.vpk`. The first run downloads DQIX Enhanced at the
+version this port was made for, applies `patches/`, builds vitaGL and
+translates the game: 30 to 60 minutes, most of it compiling. Later runs only
+build what changed. Please do not share the VPK: it holds the game's code.
 
-Optional LiveArea (bubble icon, background, start gate; not kept in git): put `icon0.png`, `bg.png`,
-`startup.png` and `template.xml` in a folder and rebuild the package with
-`make -f vita/build.mk LIVEAREA=/path/to/folder`.
+For your own bubble pictures, put `icon0.png` (128x128), `bg.png` (840x500),
+`startup.png` (280x158), all of 256 colours, and `template.xml` in a folder and
+give it as well: `./build.sh /path/to/dq9.nds /path/to/pictures`.
 
-Install `build/dq9-vita-m5-v102.vpk` with VitaShell. Copy the same ROM to
-`ux0:data/dq9/dq9.nds`. The game writes `dq9.sav` and `dq9.log` in that directory.
-An existing `boot-test.sav` is renamed on first launch if `dq9.sav` is absent.
+## Installing
+
+1. Copy your ROM to `ux0:data/dq9/dq9.nds`.
+2. Install the VPK with VitaShell and start it. The first start compiles the
+   shaders and takes longer.
+
+| File in `ux0:data/dq9/` | What it is |
+| --- | --- |
+| `dq9.nds` | Your ROM |
+| `dq9.sav` | Your save (64 KB, as on the cartridge) |
+| `dq9-options.cfg` | The choices of the menus. Delete it to go back to the defaults. |
+| `dq9.log` | The log of the last run |
 
 ## Controls
 
-- Left stick for directional game input.
-- D-pad Right + Square opens the display options, including optional 3D texture smoothing.
-- D-pad Left + Circle opens the experience and gold multipliers.
-- Start + Select exits.
+| Vita | DS |
+| --- | --- |
+| Circle / Cross / Triangle / Square | A / B / X / Y |
+| Left stick | D-pad |
+| L / R | L / R (turn the camera) |
+| Start / Select | Start / Select |
+| Front touch screen | Touch screen, where it is shown |
+| Tap on the rear panel | Next screen layout (right half) or the previous one (left half) |
+| D-pad Right + Square | Settings |
+| D-pad Left + Circle | Cheats |
+| Start + Select | Close the game |
 
-The display options also hold "Cambio rápido de hilos" (v015, on by default; applied at the next start). See [NOTES.md](NOTES.md) for the current state, measurements and plan.
+Holding L while the game starts draws everything with the CPU, at the DS's
+resolution (slow, only to check a problem).
 
-The experimental GPU renderer rasterizes 3D at the selected resolution and mixes both screens’ layers through VitaGL. The CPU still decodes DS tile and sprite data and handles framebuffer captures. Fog, edge marking, wireframe and shadow polygons are pending in the GPU backend. The software renderer draws at DS resolution.
+## Settings (D-pad Right + Square)
 
-The GPU path uses the console’s `libshacccg.suprx`. Hold L during startup to force the software graphics path. The log records sampled CPU, audio and graphics timings, GPU upload sizes and the core running the audio output thread. Start at 1x for performance comparisons.
+Up/Down choose, Cross or Right change, Left changes back, Circle goes back or
+closes. The game is paused meanwhile. A value in **grey** is the default, in
+**green** one you changed.
 
-The [Vita patch](patches/dqix-vita-v008.patch) is provided under the upstream
-[GPLv3 license](LICENSES/GPL-3.0.txt). This repository carries the source patch
-and build instructions. The build generates the ROM-derived files locally.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Screen layout | Large touch screen 16:9 | Side by side · Stacked · Large top · Large touch screen · Top only · Bottom only · Large top 16:9 · Large touch screen 16:9. In the 16:9 ones the large screen fills the display, with a wider 3D view, and the other one is small in a corner. |
+| Auto-change screens | On | The game is played on the touch screen and its battles on the top one. With this on, the large screen changes by itself when a battle starts and ends, while the picture is black. It works with the four "Large" layouts. |
+| Small screen corner | Bottom left | Where the small screen goes in the 16:9 layouts |
+| 16:9 widescreen (single screen) | On | The 3D view is drawn wider, not stretched |
+| Resolution | Vita native | The size the 3D is drawn at: the size it is shown, or 1x to 4x the DS's |
+| 3D resolution | 100% | A part of that size, for more speed |
+| Show FPS | Off | Game speed / pictures drawn / pictures shown |
+| Advanced settings | | The switches below |
 
+**Advanced settings** has a switch for each improvement of speed, sound and
+picture, in alphabetical order. There should be no need to change them: they
+are there to compare, or to turn one off if it causes a problem. The ones a
+player may want are *Frame skip*, *Rear touch changes layout*, *Smooth 3D
+textures* and *Smooth movies*. [NOTES.md](NOTES.md) (in Spanish) has the
+history of each version and what each switch gained.
 
-Desde la v093, vitaGL (commit 7635e3c) lleva `patches/vitagl-no-cache-on-failed-compile.patch`: compílalo con `HAVE_SHARK_LOG=1 HAVE_SHADER_CACHE=1 NO_DEBUG=1` y pasa su prefijo en `VITA_GL_PREFIX`.
+## Cheats (D-pad Left + Circle)
+
+| Cheat | Values |
+| --- | --- |
+| Experience | x1 to x256, MAX |
+| Gold | x1 to x256, MAX |
+
+## Saving
+
+The game saves as on the DS: at a church, or with Quick Save in the menu's
+Misc. section. There are no save states yet.
+
+## How it works
+
+- The build takes the code out of the ROM, and `recomp/` (in DQIX Enhanced)
+  translates it to C, some 60 MB of it.
+- The game runs on one core of the Vita. The DS's 2D and its 3D geometry are
+  worked out on two others, and the sound on the fourth.
+- The 3D is drawn by the GPU through vitaGL, and so is the mix of the 2D
+  layers of both screens.
+- `patches/` has every change, in the order of `patches/series`, one or more
+  for each version. `patches/vitagl-no-cache-on-failed-compile.patch` is for
+  vitaGL.
+
+## Known limits
+
+- Busy towns drop below 25 pictures a second, and areas stutter while loading.
+- White lines can show on the loading screens.
+- No wireless play and no online services.
+
+## Reporting a problem
+
+Open an [issue](https://github.com/JackRuss9/dq9-vita/issues) with
+`ux0:data/dq9/dq9.log` and, after a crash, the `psp2core-*.psp2dmp` file in
+`ux0:data/`. Please do not attach the VPK or the ROM.
+
+## Licence
+
+DQIX Enhanced and the patches here are under the
+[GPLv3](LICENSES/GPL-3.0.txt). This is an unofficial fan project, not
+affiliated with or endorsed by Square Enix, Level-5 or Nintendo.
